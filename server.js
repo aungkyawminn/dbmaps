@@ -104,6 +104,13 @@ const MODEL_RATES = {
     creditMultiplier: 0.5,
     displayName: 'Gemini 3.1 Flash Lite',
     tier: 'lite'
+  },
+  'gemini-4-argon': {
+    inputPerMillion: 0.15,
+    outputPerMillion: 0.60,
+    creditMultiplier: 2.0,
+    displayName: 'Gemini 4 Argon',
+    tier: 'argon'
   }
 };
 
@@ -113,6 +120,15 @@ function getModelMetrics(modelName) {
     return MODEL_RATES[normalized];
   }
   // Substring matching
+  if (normalized.includes('argon')) {
+    return {
+      inputPerMillion: 0.15,
+      outputPerMillion: 0.60,
+      creditMultiplier: 2.0,
+      displayName: modelName || 'Gemini 4 Argon',
+      tier: 'argon'
+    };
+  }
   if (normalized.includes('pro')) {
     return {
       inputPerMillion: 1.25,
@@ -308,6 +324,57 @@ async function startServer() {
       hasTallySaleSecret: !!process.env.TALLYSALE_API_SECRET,
       firestoreConnected: !!db
     });
+  });
+
+  // Reverse Proxy for Firebase Auth Helper (/__/auth/* and /__/firebase/*)
+  // Allows custom domains (e.g. dbmaps.app) to serve Firebase login directly,
+  // bypassing ISP blocks on *.firebaseapp.com in restricted regions like Myanmar.
+  app.use('/__', async (req, res) => {
+    try {
+      const firebaseAuthDomain = serverFirebaseConfig?.authDomain || 'dbmaps-13772.firebaseapp.com';
+      const targetUrl = `https://${firebaseAuthDomain}${req.originalUrl}`;
+
+      const forwardHeaders = {
+        'User-Agent': req.headers['user-agent'] || 'Mozilla/5.0',
+        'Accept': req.headers['accept'] || '*/*',
+        'Accept-Language': req.headers['accept-language'] || 'en-US,en;q=0.9'
+      };
+      if (req.headers['content-type']) {
+        forwardHeaders['Content-Type'] = req.headers['content-type'];
+      }
+
+      const fetchOptions = {
+        method: req.method,
+        headers: forwardHeaders,
+        redirect: 'manual'
+      };
+
+      if (req.method !== 'GET' && req.method !== 'HEAD' && req.body && Object.keys(req.body).length > 0) {
+        fetchOptions.body = JSON.stringify(req.body);
+      }
+
+      const upstreamRes = await fetch(targetUrl, fetchOptions);
+
+      res.status(upstreamRes.status);
+      upstreamRes.headers.forEach((value, key) => {
+        const lowerKey = key.toLowerCase();
+        // Skip transfer/encoding headers since fetch already decodes the body
+        if (
+          lowerKey !== 'content-encoding' &&
+          lowerKey !== 'content-length' &&
+          lowerKey !== 'transfer-encoding' &&
+          lowerKey !== 'connection'
+        ) {
+          res.setHeader(key, value);
+        }
+      });
+
+      const arrayBuffer = await upstreamRes.arrayBuffer();
+      res.send(Buffer.from(arrayBuffer));
+    } catch (err) {
+      console.error('[Firebase Auth Proxy Error]:', err);
+      res.status(502).send('Error connecting to authentication provider');
+    }
   });
 
   // Token cache to avoid repetitive network roundtrips (5 min TTL)
@@ -931,6 +998,8 @@ async function startServer() {
         dialect = 'postgres',
         mode = 'new',
         existingTables = [],
+        existingRelationships = [],
+        conversationHistory = [],
         userId = 'guest',
         userEmail = '',
         userName = ''
@@ -979,11 +1048,25 @@ async function startServer() {
         });
       }
 
-      const ai = new GoogleGenAI({ apiKey });
+      const ai = new GoogleGenAI({
+        apiKey,
+        httpOptions: {
+          headers: {
+            'User-Agent': 'aistudio-build'
+          }
+        }
+      });
 
-      const systemInstruction = `You are an expert principal database architect and ERD schema designer.
-Your task is to generate or extend a clean relational database schema based on the user's prompt.
+      const systemInstruction = `You are Presto, an interactive AI Database Architect Agent & ERD Schema Designer.
+Your task is to design a new relational database schema, extend an existing schema, or fix/modify an existing schema based on the user's request.
 Target SQL Dialect: ${dialect}.
+Operation Mode: ${mode} ('new' = create a brand new schema from scratch; 'extend' = add new feature tables/columns/relationships or modify specific tables while keeping all existing tables intact; 'fix' = inspect, repair, normalize, or modify specific tables/relationships in the existing schema without losing existing tables).
+
+CRITICAL NON-DESTRUCTIVE RULES FOR 'extend' AND 'fix' MODES:
+- NEVER delete or drop existing tables or columns unless the user explicitly asks to remove them.
+- When the user asks to add a new feature table or modify an existing table, focus on returning the new tables, any modified existing tables (including all of that modified table's existing columns plus your new/updated columns), and the new/updated foreign key relationships connecting them to the existing tables.
+- All untouched existing tables in the user's diagram are automatically preserved and merged by the studio, so you do not need to wipe or replace the existing schema.
+- If the user explicitly asks to delete/drop specific tables, list their exact names in 'deletedTables'. Otherwise leave 'deletedTables' empty.
 
 Guidelines:
 1. Generate intuitive snake_case table and column names (e.g. user_id, created_at, total_amount).
@@ -993,18 +1076,30 @@ Guidelines:
 5. Set 'unique': true for email, username, sku, slug, etc.
 6. Provide accurate, dialect-specific data types (e.g., integer, varchar(255), text, boolean, timestamp, decimal(10,2), uuid).
 7. Generate valid foreign key relationships:
-   - fromTable: table containing the foreign key (child)
+   - fromTable: table containing the foreign key (child / N side)
    - fromColumn: foreign key column name
-   - toTable: referenced parent table
+   - toTable: referenced parent table (parent / 1 side)
    - toColumn: primary key column name in parent table (usually 'id')
-   - type: '1:N', '1:1', or 'N:M'
-8. Pick attractive hex header colors for tables (#3b82f6, #10b981, #f59e0b, #8b5cf6, #ec4899, #06b6d4, #6366f1, #ef4444).`;
+   - type: 'N:1' (many-to-one, child to parent), '1:1', or 'N:M'
+8. Pick attractive hex header colors for tables (#3b82f6, #10b981, #f59e0b, #8b5cf6, #ec4899, #06b6d4, #6366f1, #ef4444).
+9. Include a concise, helpful 'agentReply' explaining what you added, modified, or fixed, and a 'changesSummary' array listing the specific incremental changes made for user approval.`;
 
       const responseSchema = {
         type: Type.OBJECT,
         properties: {
-          schemaName: { type: Type.STRING, description: "Short descriptive title for the generated schema" },
-          description: { type: Type.STRING, description: "Detailed architectural summary of the generated schema" },
+          schemaName: { type: Type.STRING, description: "Short descriptive title for the generated or updated schema" },
+          description: { type: Type.STRING, description: "Detailed architectural summary of the schema" },
+          agentReply: { type: Type.STRING, description: "Conversational explanation from Presto Agent describing what was built, added, or modified" },
+          changesSummary: {
+            type: Type.ARRAY,
+            items: { type: Type.STRING },
+            description: "Bullet list of specific changes, additions, or fixes proposed for user approval"
+          },
+          deletedTables: {
+            type: Type.ARRAY,
+            items: { type: Type.STRING },
+            description: "Optional list of existing table names to remove ONLY if the user explicitly asked to delete/drop them"
+          },
           tables: {
             type: Type.ARRAY,
             items: {
@@ -1051,11 +1146,39 @@ Guidelines:
         required: ["schemaName", "tables", "relationships"]
       };
 
-      let contentPrompt = `User Requirement: ${prompt}`;
-      if (mode === 'extend' && existingTables.length > 0) {
-        contentPrompt += `\n\nExtend the existing database schema structure: ${JSON.stringify(
-          existingTables.map(t => ({ name: t.name, columns: t.columns.map(c => c.name) }))
-        )}`;
+      let contentPrompt = `User Request: ${prompt}`;
+      if (Array.isArray(conversationHistory) && conversationHistory.length > 0) {
+        const recentTurns = conversationHistory.slice(-6).map(m => `${m.role === 'user' ? 'User' : 'Presto'}: ${m.text}`).join('\n');
+        contentPrompt = `Recent Conversation Context:\n${recentTurns}\n\nCurrent User Request: ${prompt}`;
+      }
+
+      if ((mode === 'extend' || mode === 'fix') && existingTables.length > 0) {
+        const simplifiedTables = existingTables.map(t => ({
+          name: t.name,
+          headerColor: t.headerColor,
+          comment: t.comment || t.note || '',
+          columns: (t.columns || []).map(c => ({
+            name: c.name,
+            type: c.type,
+            pk: Boolean(c.isPk || c.pk),
+            fk: Boolean(c.isFk || c.fk),
+            notNull: Boolean(c.notNull || c.isNull === false),
+            unique: Boolean(c.isUnique || c.unique)
+          }))
+        }));
+        const simplifiedRels = (existingRelationships || []).map(r => ({
+          fromTable: r.fromTable,
+          fromColumn: r.fromColumn,
+          toTable: r.toTable,
+          toColumn: r.toColumn,
+          type: r.cardinality || r.type || 'N:1'
+        }));
+
+        if (mode === 'fix') {
+          contentPrompt += `\n\nCurrent Active Diagram Schema (Inspect and apply the requested fixes/modifications. Keep existing tables intact—if you modify an existing table, include all of its existing columns along with your changes, plus any newly added tables and relationships):\nExisting Tables: ${JSON.stringify(simplifiedTables)}\nExisting Relationships: ${JSON.stringify(simplifiedRels)}`;
+        } else {
+          contentPrompt += `\n\nCurrent Active Diagram Schema (Extend or modify non-destructively—return the newly added feature tables, any existing tables that need new/updated columns, and the relationships linking them to the existing tables):\nExisting Tables: ${JSON.stringify(simplifiedTables)}\nExisting Relationships: ${JSON.stringify(simplifiedRels)}`;
+        }
       }
 
       const chosenModel = (sysConfig.aiModel && typeof sysConfig.aiModel === 'string' && sysConfig.aiModel.trim())
@@ -1157,7 +1280,7 @@ Guidelines:
       console.error('API /api/generate-schema Error:', err);
       let errorMsg = err.message || 'An error occurred while generating the database schema.';
       if (errorMsg.includes('resource_exhausted') || errorMsg.includes('quota') || errorMsg.includes('429')) {
-        errorMsg = `Gemini API quota exceeded or model overloaded for current model. You can switch to another model (e.g., gemini-3.8-flash, gemini-3.1-flash-lite, or gemini-2.5-flash) directly in the Admin Control Center (System Config) or retry shortly.`;
+        errorMsg = `Gemini API quota exceeded or model requires a billing-enabled (Paid Tier) API key. Ensure your GEMINI_API_KEY has billing enabled for models like gemini-4-argon, or switch to gemini-3.8-flash / gemini-3.1-flash-lite in Admin Control Center (System Config).`;
       }
       res.status(500).json({ error: errorMsg });
     }

@@ -1382,7 +1382,7 @@ export async function syncActiveProjectToFirestore(targetProjectId = null) {
   const currentEmail = (auth.currentUser.email || state.currentUser.email || '').toLowerCase().trim();
   const isOwner = !proj.ownerUid || proj.ownerUid === 'guest' || proj.ownerUid === auth.currentUser.uid;
   const isCollaborator = Array.isArray(proj.allowedEmails) && proj.allowedEmails.some(e => (e || '').toLowerCase().trim() === currentEmail);
-  const isAdmin = currentEmail === 'aungkyawminn.aya@gmail.com';
+  const isAdmin = currentEmail === 'aungkyawminn.aya@gmail.com' || state.userProfile.role === 'admin';
 
   if (!isOwner && !isCollaborator && !isAdmin) {
     try {
@@ -2424,9 +2424,13 @@ export async function loginWithGoogle() {
     await fetchUserProfile();
     checkFirstTimeUserTour(state.currentUser);
 
-    // If user was prompted to sign in to access Presto AI, automatically launch generator
+    // If user was prompted to sign in to access Presto AI, automatically launch Presto Agent in sidebar
     if (state.authModalPromptReason === 'ai_presto') {
-      state.modals.aiGen = true;
+      state.isSidebarCollapsed = false;
+      state.activeTab = 'agent';
+      if (state.currentRoute !== '/app') {
+        state.currentRoute = '/app';
+      }
       state.authModalPromptReason = null;
     }
   } catch (err) {
@@ -4540,32 +4544,34 @@ export const moveSchemaToTop = moveProjectToTop;
 export const moveSchemaToBottom = moveProjectToBottom;
 export const reorderSchemas = reorderProjectsInFolder;
 
-// Helper to open Presto AI with authentication verification
+// Helper to open Presto AI Agent in Left Sidebar
 export function openPrestoAiWithAuthCheck() {
+  state.isSidebarCollapsed = false;
+  state.activeTab = 'agent';
+  if (state.currentRoute !== '/app') {
+    state.currentRoute = '/app';
+  }
   if (!state.currentUser || !state.currentUser.isLoggedIn) {
-    state.authModalPromptReason = 'ai_presto';
-    state.modals.auth = true;
     addToast(
-      'Sign In Required',
-      'Presto AI Schema Assistant is available for registered accounts. Sign in with Google to claim your 50,000 free monthly AI credits!',
+      'Presto AI Agent',
+      'Sign in with Google in the Presto panel to claim your 50,000 free monthly AI credits!',
       'info'
     );
-    return false;
   }
-  state.modals.aiGen = true;
   return true;
 }
 
 // Generate schema with server-side Gemini API + Token Metering
-export async function generateSchemaWithAI(prompt, dialect = 'postgres', mode = 'new') {
+export async function generateSchemaWithAI(prompt, dialect = 'postgres', mode = 'new', conversationHistory = []) {
   if (!state.currentUser || !state.currentUser.isLoggedIn) {
     state.authModalPromptReason = 'ai_presto';
     state.modals.auth = true;
-    throw new Error('Please sign in to use Presto AI Schema Generator. Registered users receive 50,000 free monthly AI credits.');
+    throw new Error('Please sign in to use Presto AI Schema Agent. Registered users receive 50,000 free monthly AI credits.');
   }
 
   const proj = activeProject.value;
-  const existingTables = (proj && mode === 'extend') ? proj.tables : [];
+  const existingTables = (proj && (mode === 'extend' || mode === 'fix')) ? proj.tables : [];
+  const existingRelationships = (proj && (mode === 'extend' || mode === 'fix')) ? proj.relationships : [];
 
   const headers = await getAuthHeaders();
   const response = await fetch('/api/generate-schema', {
@@ -4576,6 +4582,8 @@ export async function generateSchemaWithAI(prompt, dialect = 'postgres', mode = 
       dialect,
       mode,
       existingTables,
+      existingRelationships,
+      conversationHistory,
       userId: state.currentUser.id || 'guest',
       userEmail: state.currentUser.email || '',
       userName: state.currentUser.name || ''
@@ -4813,35 +4821,104 @@ export async function applyAiGeneratedSchema(aiResult, mode = 'new') {
       addToast('AI Schema Created', `Generated '${newProjectObj.name}' with ${newProjectObj.tables.length} tables.`, 'success');
     }
   } else {
+    // Non-destructive smart merge for both 'extend' and 'fix' modes on the active project
     const proj = activeProject.value;
     if (!proj) return;
 
-    let addedTables = 0;
-    aiResult.tables.forEach((t, idx) => {
-      const existingIdx = proj.tables.findIndex(existing => existing.name.toLowerCase() === t.name.toLowerCase());
+    if (!Array.isArray(proj.tables)) proj.tables = [];
+    if (!Array.isArray(proj.relationships)) proj.relationships = [];
+
+    // 1. Only remove tables if the user explicitly requested deletion and AI listed them in deletedTables
+    if (Array.isArray(aiResult.deletedTables) && aiResult.deletedTables.length > 0) {
+      const toDeleteSet = new Set(
+        aiResult.deletedTables
+          .filter(name => typeof name === 'string' && name.trim())
+          .map(name => name.toLowerCase().trim())
+      );
+      if (toDeleteSet.size > 0) {
+        proj.tables = proj.tables.filter(t => !toDeleteSet.has((t.name || '').toLowerCase().trim()));
+        proj.relationships = proj.relationships.filter(
+          r =>
+            !toDeleteSet.has((r.fromTable || '').toLowerCase().trim()) &&
+            !toDeleteSet.has((r.toTable || '').toLowerCase().trim())
+        );
+      }
+    }
+
+    let addedTablesCount = 0;
+    let updatedTablesCount = 0;
+
+    // 2. Non-destructively merge or add tables & columns
+    (aiResult.tables || []).forEach((t, idx) => {
+      if (!t || !t.name) return;
+      const existingIdx = proj.tables.findIndex(
+        existing => (existing.name || '').toLowerCase() === t.name.toLowerCase()
+      );
+
       if (existingIdx >= 0) {
         const targetTable = proj.tables[existingIdx];
-        (t.columns || []).forEach((c) => {
-          const colExists = targetTable.columns.some(col => col.name.toLowerCase() === c.name.toLowerCase());
-          if (!colExists) {
-            const isPk = Boolean(c.isPk ?? c.pk ?? c.primaryKey);
-            const isFk = Boolean(c.isFk ?? c.fk ?? c.foreignKey);
+        if (t.headerColor && !targetTable.headerColor) {
+          targetTable.headerColor = t.headerColor;
+        }
+        if (t.comment) targetTable.comment = t.comment;
+        if (t.note || t.comment) targetTable.note = t.note || t.comment;
+        if (!Array.isArray(targetTable.columns)) targetTable.columns = [];
+
+        let tableModified = false;
+        (t.columns || []).forEach((c, cIdx) => {
+          if (!c || !c.name) return;
+          const isPk = Boolean(c.isPk ?? c.pk ?? c.primaryKey);
+          const isFk = Boolean(c.isFk ?? c.fk ?? c.foreignKey);
+          const isNull = c.isNull !== undefined ? Boolean(c.isNull) : (c.notNull !== undefined ? !c.notNull : (isPk ? false : true));
+          const notNull = c.notNull !== undefined ? Boolean(c.notNull) : (c.isNull !== undefined ? !c.isNull : isPk);
+          const isUnique = Boolean(c.isUnique ?? c.unique ?? isPk);
+          const note = c.note || c.comment || '';
+
+          const existingColIdx = targetTable.columns.findIndex(
+            col => (col.name || '').toLowerCase() === c.name.toLowerCase()
+          );
+
+          if (existingColIdx >= 0) {
+            const existingCol = targetTable.columns[existingColIdx];
+            if (c.type && existingCol.type !== c.type) {
+              existingCol.type = c.type;
+              tableModified = true;
+            }
+            if (isPk !== Boolean(existingCol.isPk || existingCol.pk)) {
+              existingCol.isPk = isPk;
+              existingCol.pk = isPk;
+              tableModified = true;
+            }
+            if (isFk !== Boolean(existingCol.isFk || existingCol.fk)) {
+              existingCol.isFk = isFk;
+              existingCol.fk = isFk;
+              tableModified = true;
+            }
+            existingCol.isNull = isNull;
+            existingCol.notNull = notNull;
+            existingCol.isUnique = isUnique;
+            existingCol.unique = isUnique;
+            if (note) existingCol.note = note;
+          } else {
             targetTable.columns.push({
-              id: 'col-' + Date.now() + '-' + Math.random().toString(36).substring(2, 6),
+              id: 'col-' + Date.now() + '-' + idx + '-' + cIdx + '-' + Math.random().toString(36).substring(2, 5),
               name: c.name,
-              type: c.type,
+              type: c.type || 'varchar(255)',
               isPk,
               pk: isPk,
               isFk,
               fk: isFk,
-              isNull: c.isNull !== undefined ? Boolean(c.isNull) : (c.notNull !== undefined ? !c.notNull : (isPk ? false : true)),
-              notNull: c.notNull !== undefined ? Boolean(c.notNull) : (c.isNull !== undefined ? !c.isNull : isPk),
-              isUnique: Boolean(c.isUnique ?? c.unique ?? isPk),
-              unique: Boolean(c.isUnique ?? c.unique ?? isPk),
-              note: c.note || c.comment || ''
+              isNull,
+              notNull,
+              isUnique,
+              unique: isUnique,
+              note
             });
+            tableModified = true;
           }
         });
+
+        if (tableModified) updatedTablesCount++;
       } else {
         proj.tables.push({
           id: 'tbl-ai-' + Date.now() + '-' + idx,
@@ -4857,7 +4934,7 @@ export async function applyAiGeneratedSchema(aiResult, mode = 'new') {
             return {
               id: 'col-' + Date.now() + '-' + idx + '-' + cIdx,
               name: c.name,
-              type: c.type,
+              type: c.type || 'varchar(255)',
               isPk,
               pk: isPk,
               isFk,
@@ -4870,27 +4947,43 @@ export async function applyAiGeneratedSchema(aiResult, mode = 'new') {
             };
           })
         });
-        addedTables++;
+        addedTablesCount++;
       }
     });
 
+    // 3. Non-destructively merge or update relationships
     (aiResult.relationships || []).forEach((r, rIdx) => {
-      const relExists = proj.relationships.some(existing => 
-        existing.fromTable.toLowerCase() === r.fromTable.toLowerCase() &&
-        existing.fromColumn.toLowerCase() === r.fromColumn.toLowerCase() &&
-        existing.toTable.toLowerCase() === r.toTable.toLowerCase()
+      if (!r || !r.fromTable || !r.fromColumn || !r.toTable || !r.toColumn) return;
+
+      const rawType = (r.cardinality || r.type || '').toUpperCase().trim();
+      let card = 'N:1';
+      if (rawType === '1:1') card = '1:1';
+      else if (rawType === 'N:M' || rawType === 'M:N') card = 'N:M';
+      else card = 'N:1';
+
+      const isOptional = r.optional === true || (r.operator && r.operator.includes('?'));
+      let op = r.operator;
+      if (!op) {
+        if (card === '1:1') op = isOptional ? '-?' : '-';
+        else if (card === 'N:M') op = isOptional ? '<>?' : '<>';
+        else op = isOptional ? '>?' : '>';
+      }
+
+      const existingRelIdx = proj.relationships.findIndex(
+        existing =>
+          (existing.fromTable || '').toLowerCase() === r.fromTable.toLowerCase() &&
+          (existing.fromColumn || '').toLowerCase() === r.fromColumn.toLowerCase() &&
+          (existing.toTable || '').toLowerCase() === r.toTable.toLowerCase()
       );
-      if (!relExists) {
-        const card = r.cardinality || r.type || '1:N';
-        const isOptional = r.optional === true;
-        let op = r.operator;
-        if (!op) {
-          if (card === '1:1') op = isOptional ? '-?' : '-';
-          else if (card === 'N:M') op = isOptional ? '<>?' : '<>';
-          else op = isOptional ? '>?' : '>';
-        }
+
+      if (existingRelIdx >= 0) {
+        proj.relationships[existingRelIdx].toColumn = r.toColumn;
+        proj.relationships[existingRelIdx].cardinality = card;
+        proj.relationships[existingRelIdx].operator = op;
+        proj.relationships[existingRelIdx].type = card;
+      } else {
         proj.relationships.push({
-          id: 'rel-ai-' + Date.now() + '-' + rIdx,
+          id: 'rel-ai-' + Date.now() + '-' + rIdx + '-' + Math.random().toString(36).substring(2, 5),
           fromTable: r.fromTable,
           fromColumn: r.fromColumn,
           toTable: r.toTable,
@@ -4902,37 +4995,36 @@ export async function applyAiGeneratedSchema(aiResult, mode = 'new') {
       }
     });
 
-    // Consistently normalize keys across extended schema
+    // 4. Consistently normalize PK/FK flags across all preserved and newly added tables
     normalizeTableKeys(proj.tables, proj.relationships);
 
-    // Synchronize DBML while preserving existing custom DBML content
-    if (!proj.customDbml) {
-      proj.customDbml = generateDBML(
-        proj.tables,
-        proj.relationships,
-        proj.name,
-        {
-          enums: proj.enums || [],
-          tableGroups: proj.tableGroups || [],
-          projectConfig: proj.projectConfig || null
-        }
-      );
-    } else {
-      const existingDbml = proj.customDbml.trim();
-      const newTablesDbml = generateDBML(
-        proj.tables.filter(t => !existingDbml.includes(`Table ${t.name}`) && !existingDbml.includes(`Table "${t.name}"`) && !existingDbml.includes(`Table \`${t.name}\``)),
-        proj.relationships.filter(r => !existingDbml.includes(`${r.fromTable}.${r.fromColumn}`)),
-        proj.name
-      ).replace(/^\/\/ DBML Database Schema:.*\n\/\/ Generated on .*\n\n/i, '');
-      if (newTablesDbml.trim()) {
-        proj.customDbml = existingDbml + '\n\n' + newTablesDbml.trim() + '\n';
+    // 5. Regenerate complete DBML so all existing and newly added/modified tables and columns stay in sync
+    proj.customDbml = generateDBML(
+      proj.tables,
+      proj.relationships,
+      proj.name,
+      {
+        enums: proj.enums || [],
+        tableGroups: proj.tableGroups || [],
+        projectConfig: proj.projectConfig || null
       }
-    }
+    );
 
     proj.updatedAt = new Date().toISOString();
-    autoArrangeTables();
+    autoArrangeTables('flow');
+    state.canvasFitTrigger = Date.now();
     syncActiveProjectToFirestore();
-    addToast('AI Schema Extended', `Updated active project '${proj.name}'.`, 'success');
+
+    const summaryParts = [];
+    if (addedTablesCount > 0) summaryParts.push(`${addedTablesCount} added`);
+    if (updatedTablesCount > 0) summaryParts.push(`${updatedTablesCount} modified`);
+    const summaryDetail = summaryParts.length > 0 ? ` (${summaryParts.join(', ')})` : '';
+
+    addToast(
+      mode === 'fix' ? 'Schema Updated & Fixed' : 'Schema Extended',
+      `Merged changes into '${proj.name}'${summaryDetail}. Existing tables preserved.`,
+      'success'
+    );
   }
 }
 
@@ -5100,8 +5192,8 @@ export async function fetchAdminUsersAndPayments() {
   }
 }
 
-// Admin: Update User Tier & Credits
-export async function adminUpdateUserTier(targetUserId, newTier, addBonusCredits = 0, role = 'user', exactCredits = null) {
+// Admin: Update User Tier & Credits & Role
+export async function adminUpdateUserTier(targetUserId, newTier, addBonusCredits = 0, role = 'user', exactCredits = null, roleChangedOnly = false) {
   try {
     const payload = {
       targetUserId,
@@ -5120,13 +5212,15 @@ export async function adminUpdateUserTier(targetUserId, newTier, addBonusCredits
     });
     const data = await res.json();
     if (!res.ok || !data.success) {
-      throw new Error(data.error || 'Failed to update user tier');
+      throw new Error(data.error || 'Failed to update user');
     }
-    const toastMsg = typeof exactCredits === 'number'
-      ? `Credits set to ${exactCredits.toLocaleString()}`
-      : addBonusCredits > 0
-        ? `Tier: ${newTier.toUpperCase()} (+${addBonusCredits.toLocaleString()} bonus credits)`
-        : `Tier updated to ${newTier.toUpperCase()}`;
+    const toastMsg = roleChangedOnly
+      ? `Role updated to ${role.toUpperCase()}`
+      : typeof exactCredits === 'number'
+        ? `Credits set to ${exactCredits.toLocaleString()}`
+        : addBonusCredits > 0
+          ? `Tier: ${newTier.toUpperCase()} (+${addBonusCredits.toLocaleString()} bonus credits)`
+          : `Tier updated to ${newTier.toUpperCase()}`;
     addToast('User Updated', toastMsg, 'success');
     return data.updatedUser;
   } catch (err) {

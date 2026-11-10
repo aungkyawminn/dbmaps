@@ -21,7 +21,7 @@
           <div class="hidden sm:flex items-center gap-2">
             <span class="text-xs font-bold text-slate-700 dark:text-slate-200">Changelog & Issue Tracker</span>
             <span class="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-indigo-100 dark:bg-indigo-950/80 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
-              v1.4.6
+              v1.6.0
             </span>
           </div>
         </div>
@@ -859,10 +859,93 @@ const changeTypes = [
 // Technical System Release Activities Log
 const changelogReleases = ref([
   {
+    version: 'v1.6.0',
+    title: 'Interactive Presto AI Sidebar Agent, Approval Stage & Role Management',
+    date: 'November 9, 2026',
+    isCurrent: true,
+    summary: 'Upgraded Presto AI from a popup modal into a persistent interactive Left Sidebar Agent with 3 operation modes (New, Extend, Fix/Edit) and a schema proposal Approval Stage, plus Admin Role assignment and custom domain Firebase Auth proxying.',
+    items: [
+      {
+        type: 'feature',
+        typeLabel: 'Presto AI Agent',
+        component: 'Interactive Left Sidebar AI Architect',
+        headline: 'Persistent Sidebar Agent with New, Extend & Fix/Edit Modes',
+        details: 'Moved Presto AI into the Left Sidebar tab bar so users can converse iteratively alongside their live diagram canvas and DBML editor. Added Fix/Edit mode that inspects the active schema and repairs foreign keys, normalizes tables, or refactors column types.'
+      },
+      {
+        type: 'ux',
+        typeLabel: 'Approval Stage',
+        component: 'Schema Proposal & Column Inspector',
+        headline: 'Interactive Proposal Review & Approval Before Applying Changes',
+        details: 'Every Presto Agent response now presents an interactive Proposal Card with architectural change summaries, an expandable table/column inspector (PK/FK badges and data types), and explicit Approve & Apply or Discard actions.'
+      },
+      {
+        type: 'feature',
+        typeLabel: 'Admin Console',
+        component: 'User Role Management',
+        headline: 'Assign & Revoke Administrator Roles in User Management',
+        details: 'Added interactive role dropdowns and quick Make Admin / Revoke Admin controls in the Admin Console User Management table, synchronized with Firestore security rules.'
+      },
+      {
+        type: 'architecture',
+        typeLabel: 'Auth Proxy',
+        component: 'Custom Domain Firebase Auth Handler',
+        headline: 'First-Party /__/auth/* Reverse Proxy for Regional ISP Bypass',
+        details: 'Added server-side reverse proxying for Firebase Auth helper routes and dynamic custom authDomain detection on dbmaps.app so Google Sign-In works seamlessly without VPN in restricted network regions.'
+      }
+    ]
+  },
+  {
+    version: 'v1.5.2',
+    title: 'Firestore Creation Race-Condition Fix & Seamless New Schema Activation',
+    date: 'October 17, 2026',
+    isCurrent: false,
+    summary: 'Resolved false Collaboration Access Restricted popups when regular users create new AI schemas by coordinating initial Firestore document persistence prior to starting real-time snapshot subscriptions.',
+    items: [
+      {
+        type: 'bugfix',
+        typeLabel: 'Cloud Sync Race Fix',
+        component: 'AI Schema Creation & Firestore Sync',
+        headline: 'Coordinated Initial Document Save Before Live Subscription (iss-112)',
+        details: 'Ensured setDoc completes and confirms persistence in applyAiGeneratedSchema before invoking selectProject(newProjId) and onSnapshot, preventing premature permission-denied triggers on newly created restricted projects.'
+      },
+      {
+        type: 'ux',
+        typeLabel: 'Studio Activation',
+        component: 'Canvas & Project Explorer',
+        headline: 'Automatic Selection, Top-Ordering & Smooth Canvas Fit',
+        details: 'Newly created AI schemas remain active immediately, appear first in the active Database folder, and automatically trigger flow auto-arrangement and viewport fitting.'
+      }
+    ]
+  },
+  {
+    version: 'v1.5.1',
+    title: 'AI Relationship Endpoint Cardinality & PK/FK Metadata Normalization',
+    date: 'October 16, 2026',
+    isCurrent: false,
+    summary: 'Fixed reversed 1/N relationship endpoint labels in AI-generated schemas and synchronized primary/foreign key badges across visual cards, DBML code, and SQL exports.',
+    items: [
+      {
+        type: 'bugfix',
+        typeLabel: 'Cardinality Engine',
+        component: 'AI Schema Converter & Renderer',
+        headline: 'Canonical Child-to-Parent (N:1) Relationship Mapping (iss-111)',
+        details: 'Aligned AI-generated many-to-one references with the DBML parser internal representation (cardinality N:1 with operator > / >?), ensuring child tables display N and parent tables display 1 while preserving 1:1 and N:M semantics.'
+      },
+      {
+        type: 'bugfix',
+        typeLabel: 'Key Normalization',
+        component: 'Schema Store & SQL Exporter',
+        headline: 'Consistent PK/FK Flag Propagation Across Tables & Relationships',
+        details: 'Normalized pk/isPk and fk/isFk flags from relationship endpoints so table cards, DBML Ref blocks, and multi-dialect SQL exports remain consistent after save and reload.'
+      }
+    ]
+  },
+  {
     version: 'v1.5.0',
     title: 'Academic & HD Diagram Exporter (JPG, PNG, PDF & SVG)',
     date: 'October 14, 2026',
-    isCurrent: true,
+    isCurrent: false,
     summary: 'Export schema diagrams as HD versions of JPG, PNG, PDF, and SVG with customizable 300 DPI print scaling, academic report headers, live previews, and instant clipboard copying for Computer Science reports.',
     items: [
       {
@@ -1187,6 +1270,30 @@ const changelogReleases = ref([
 
 // Community Reported Issues & Resolution Queue
 const defaultReportedIssues = [
+  {
+    id: 'iss-112',
+    title: 'False Collaboration Access Restricted popup when regular users apply new AI schema',
+    category: 'bug',
+    severity: 'P1_high',
+    status: 'Resolved',
+    resolvedVersion: 'v1.5.2',
+    component: 'AI Schema Creation & Firestore Sync',
+    description: 'Subscribing to a newly created project before the initial Firestore setDoc finished caused a premature permission-denied snapshot error and switched away from the new schema.',
+    createdAt: 'Oct 17, 2026',
+    votes: 9
+  },
+  {
+    id: 'iss-111',
+    title: 'Reversed 1/N relationship endpoint cardinality on new AI-generated schemas',
+    category: 'bug',
+    severity: 'P1_high',
+    status: 'Resolved',
+    resolvedVersion: 'v1.5.1',
+    component: 'AI Schema Converter & Renderer',
+    description: 'New AI-generated schemas displayed parent tables as N and child FK tables as 1 due to 1:N vs N:1 canonical operator mismatch with the DBML parser.',
+    createdAt: 'Oct 16, 2026',
+    votes: 10
+  },
   {
     id: 'iss-109',
     title: 'Google Auth Error: auth/cancelled-popup-request and premature sync on sign-in',

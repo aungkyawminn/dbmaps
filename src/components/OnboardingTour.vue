@@ -267,10 +267,10 @@ const tourSteps = [
     id: 'ai-assistant',
     target: '#tour-ai-assistant',
     icon: Sparkles,
-    title: 'Presto AI Schema Assistant',
-    badge: 'Gemini AI',
-    description: 'Architect complex database models effortlessly with Gemini AI! Provide natural language requirements (e.g., "E-commerce store with product variants and Stripe billing"), and Presto generates normalized tables and relationships instantly.',
-    tips: 'You can also prompt Presto to extend an existing schema with new tables and foreign keys.',
+    title: 'Presto AI Schema Agent',
+    badge: 'Sidebar AI Agent',
+    description: 'Open the interactive Presto AI Agent directly in the Left Sidebar! Chat with Presto to generate brand-new schemas, extend your active diagram, or inspect & fix existing relationships.',
+    tips: 'Every change Presto proposes includes an Approval Stage card so you can inspect columns and approve before applying to your diagram.',
     preferredPosition: 'bottom'
   },
   {

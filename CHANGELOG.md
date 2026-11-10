@@ -5,6 +5,45 @@ This changelog is also visible in-app at [`/changelog`](/changelog) alongside th
 
 ---
 
+## [v1.6.0] - 2026-11-09
+
+### Added
+- **Interactive Presto AI Sidebar Agent (`PrestoAgentPanel.vue`, `Sidebar.vue`)**: Upgraded Presto AI from a standalone popup modal into a persistent, conversational AI Database Architect Agent docked directly in the Left Sidebar (`Presto AI` tab).
+  - **Three Operation Modes**:
+    - **New (`new`)**: Designs a brand-new database schema project from natural language prompts.
+    - **Extend (`extend`)**: Adds new tables, columns, and relationships to the currently active diagram while preserving existing tables.
+    - **Fix / Edit (`fix`)**: Inspects the active diagram's tables, columns, and relationships to repair missing foreign keys, normalize tables, add audit timestamps, or refactor column data types.
+  - **Interactive Proposal & Approval Stage**: Every response from Presto Agent presents an interactive Proposal Card with status badges (`Awaiting Approval`, `Approved & Applied`, `Discarded`), bulleted architectural change summaries (`changesSummary`), an expandable Table & Column Inspector (`PK`/`FK` badges and SQL types), and explicit **Approve & Apply** / **Discard** actions so no changes touch the active diagram without user approval.
+  - **Context-Aware Conversation History & Starter Prompts**: Maintains multi-turn conversation context and provides mode-specific quick starter prompts for New, Extend, and Fix/Edit workflows.
+- **Admin Console User Role Management (`AdminPage.vue`, `AdminDashboardModal.vue`, `firestore.rules`)**:
+  - Added interactive Role dropdowns (`User` / `Admin`) in the User Management table and quick **Make Admin** / **Revoke Admin** action buttons.
+  - Protected the root superadmin account (`aungkyawminn.aya@gmail.com`) from accidental demotion.
+  - Updated and deployed `firestore.rules` (`isAdmin()`) so users promoted to `role == 'admin'` in `users/{uid}` are granted full administrator permissions across Firestore collections.
+- **First-Party Firebase Auth Reverse Proxy (`server.js`, `src/firebase.js`)**:
+  - Added a server-side reverse proxy for `/__/auth/*` and `/__/firebase/*` that forwards authentication helper requests from the custom domain (`dbmaps.app`) to Firebase Auth (`dbmaps-13772.firebaseapp.com`).
+  - Added dynamic `authDomain` detection in `src/firebase.js` (and `VITE_FIREBASE_AUTH_DOMAIN` support) so users on `dbmaps.app` authenticate via `https://dbmaps.app/__/auth/handler`, bypassing regional ISP blocks on `*.firebaseapp.com` (such as `ERR_QUIC_PROTOCOL_ERROR` in Myanmar) without requiring a VPN.
+
+---
+
+## [v1.5.2] - 2026-10-17
+
+### Fixed
+- **False "Collaboration Access Restricted" Popup on New AI Schema Creation (`iss-112`)**:
+  - Coordinated initial Firestore document creation (`setDoc`) and verification in `applyAiGeneratedSchema` **before** calling `selectProject(newProjId)` to start the real-time `onSnapshot` subscription.
+  - Eliminated the race condition where subscribing to a not-yet-written restricted project triggered a premature `permission-denied` error for regular users, showed the restriction modal, and switched away from the newly generated project.
+  - Added explicit save verification so genuine Firestore write errors surface an accurate `Save Failed` toast while successful creation immediately selects the new project, places it first in Databases, and fits the diagram to the canvas.
+
+---
+
+## [v1.5.1] - 2026-10-16
+
+### Fixed
+- **AI-Generated Relationship Endpoint Cardinality & PK/FK Synchronization (`iss-111`)**:
+  - Fixed reversed `1` / `N` relationship endpoint labels in newly generated AI schemas by normalizing child-to-parent foreign key references (`fromTable.fromColumn > toTable.toColumn`) to canonical `N:1` cardinality (`>` / `>?`), matching the manual DBML parser's internal format while preserving `1:1` and `N:M` semantics.
+  - Normalized AI-generated primary key (`pk` / `isPk`) and foreign key (`fk` / `isFk`) flags across tables and relationship endpoints (`normalizeTableKeys`), ensuring PK/FK badges on table cards, immediate DBML code generation, and multi-dialect SQL DDL exports stay synchronized after save and reload.
+
+---
+
 ## [v1.5.0] - 2026-10-14
 
 ### Added
@@ -77,14 +116,36 @@ This changelog is also visible in-app at [`/changelog`](/changelog) alongside th
 
 ---
 
+## [v1.4.0] - 2026-09-20
+
+### Added
+- **Hierarchical Multi-Database Groups & Cluster Management**: Expanded workspace organization from flat project lists to multi-database hierarchical clusters with inline renaming (`Enter` to save, `Esc` to cancel) and safe deletion fallback (re-homing contained schemas to the primary database cluster).
+
+---
+
 ## [v1.3.0] - 2026-09-15
 
 ### Added
-- **Nullable Cardinality Syntax (`iss-100`)**: Support for nullable foreign key cardinality operators (`>?`) in DBML export and parsing.
+- **Bidirectional DBML / Canvas Sync & Nullable Cardinality Syntax (`iss-100`)**: Added real-time two-way synchronization between visual ERD canvas nodes and the CodeMirror 6 DBML editor, with support for `1:1`, `N:1`, and `N:M` cardinality connectors and nullable foreign key operators (`>?`).
+
+---
+
+## [v1.2.0] - 2026-09-05
+
+### Added
+- **Cloud Firestore Real-Time Collaboration & Guest State Fallback**: Added multi-user presence tracking, granular sharing permissions (Public, Password-protected, Restricted by email), version history snapshots, and automatic migration of local guest schemas upon Google SSO sign-in.
+
+---
+
+## [v1.1.0] - 2026-08-25
+
+### Added
+- **Multi-Dialect SQL DDL Importer & Living Data Dictionary**: Added client-side AST SQL parser for importing `CREATE TABLE` & `ALTER TABLE` scripts (PostgreSQL, MySQL, SQLite, SQL Server) and publishable read-only `dbdictionary` documentation views.
 
 ---
 
 ## [v1.0.0] - 2026-08-10
 
 ### Initial Launch
-- Visual infinite pan/zoom canvas, CodeMirror 6 DBML editor, Presto AI Schema Assistant powered by Gemini 2.5 Flash, multi-dialect support (PostgreSQL, MySQL, SQLite, SQL Server, MariaDB), and Schema Marketplace.
+- Visual infinite pan/zoom canvas, CodeMirror 6 DBML editor, Presto AI Schema Assistant powered by Gemini, multi-dialect support (PostgreSQL, MySQL, SQLite, SQL Server, Snowflake), and Schema Marketplace.
+

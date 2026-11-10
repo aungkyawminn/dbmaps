@@ -543,19 +543,36 @@
 
                     <!-- Role -->
                     <td class="p-3.5">
-                      <span
-                        class="px-2 py-0.5 rounded-full text-[10px] font-semibold"
+                      <select
+                        :value="u.role || 'user'"
+                        @change="handleChangeUserRole(u, $event.target.value)"
+                        :disabled="u.email && u.email.toLowerCase() === 'aungkyawminn.aya@gmail.com'"
+                        class="px-2.5 py-1 rounded-full text-[10px] font-bold uppercase border transition cursor-pointer outline-none disabled:opacity-75 disabled:cursor-not-allowed"
                         :class="u.role === 'admin'
-                          ? 'bg-purple-100 dark:bg-purple-950 text-purple-700 dark:text-purple-300 border border-purple-300 dark:border-purple-800'
-                          : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'"
+                          ? 'bg-purple-100 dark:bg-purple-950 text-purple-700 dark:text-purple-300 border-purple-300 dark:border-purple-800'
+                          : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border-slate-200 dark:border-slate-700'"
+                        :title="u.email && u.email.toLowerCase() === 'aungkyawminn.aya@gmail.com' ? 'Root Superadmin role is locked' : 'Change user role'"
                       >
-                        {{ u.role || 'user' }}
-                      </span>
+                        <option value="user">User</option>
+                        <option value="admin">Admin</option>
+                      </select>
                     </td>
 
                     <!-- Action Controls -->
                     <td class="p-3.5 text-right">
                       <div class="inline-flex items-center gap-1.5 flex-wrap justify-end">
+                        <button
+                          v-if="!u.email || u.email.toLowerCase() !== 'aungkyawminn.aya@gmail.com'"
+                          @click="handleToggleUserRole(u)"
+                          class="px-2.5 py-1 rounded-lg text-[11px] font-semibold transition cursor-pointer"
+                          :class="u.role === 'admin'
+                            ? 'bg-purple-100 dark:bg-purple-950/80 hover:bg-purple-200 dark:hover:bg-purple-900 text-purple-700 dark:text-purple-300'
+                            : 'bg-slate-100 dark:bg-slate-800 hover:bg-purple-50 dark:hover:bg-purple-950/60 text-slate-600 dark:text-slate-300 hover:text-purple-600 dark:hover:text-purple-300'"
+                          :title="`Switch role to ${u.role === 'admin' ? 'User' : 'Admin'}`"
+                        >
+                          {{ u.role === 'admin' ? 'Revoke Admin' : 'Make Admin' }}
+                        </button>
+
                         <button
                           @click="handleToggleUserTier(u)"
                           class="px-2.5 py-1 bg-indigo-50 dark:bg-indigo-950/80 hover:bg-indigo-100 dark:hover:bg-indigo-900 text-indigo-600 dark:text-indigo-300 rounded-lg text-[11px] font-semibold transition cursor-pointer"
@@ -784,7 +801,7 @@
               </div>
 
               <!-- Quick Model Select Grid -->
-              <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
                 <button
                   type="button"
                   @click="configForm.aiModel = 'gemini-3.8-flash'"
@@ -800,6 +817,24 @@
                     </div>
                     <p class="text-[11px] text-slate-500 dark:text-slate-400 mt-1">High reasoning speed & precision.</p>
                     <div class="mt-2 text-[10px] font-mono text-indigo-600 dark:text-indigo-400 font-semibold">1.0x Credits</div>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  @click="configForm.aiModel = 'gemini-4-argon'"
+                  class="p-3 text-left rounded-xl border transition cursor-pointer flex flex-col justify-between"
+                  :class="configForm.aiModel === 'gemini-4-argon'
+                    ? 'bg-indigo-50 dark:bg-indigo-950/60 border-indigo-500 ring-2 ring-indigo-500/20'
+                    : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'"
+                >
+                  <div>
+                    <div class="flex items-center justify-between">
+                      <span class="font-bold text-xs text-slate-900 dark:text-white">Gemini 4 Argon</span>
+                      <span class="text-[9px] px-1.5 py-0.5 rounded font-bold bg-cyan-100 text-cyan-700 dark:bg-cyan-950 dark:text-cyan-300">Next-Gen</span>
+                    </div>
+                    <p class="text-[11px] text-slate-500 dark:text-slate-400 mt-1">Advanced Argon agentic architecture.</p>
+                    <div class="mt-2 text-[10px] font-mono text-cyan-600 dark:text-cyan-400 font-semibold">2.0x Credits</div>
                   </div>
                 </button>
 
@@ -1557,6 +1592,19 @@ async function loadAdminData() {
 }
 
 // User Actions
+async function handleChangeUserRole(u, newRole) {
+  if (!u || !newRole || newRole === (u.role || 'user')) return;
+  await adminUpdateUserTier(u.uid, u.tier || 'free', 0, newRole, null, true);
+  await loadAdminData();
+}
+
+async function handleToggleUserRole(u) {
+  if (!u) return;
+  const nextRole = u.role === 'admin' ? 'user' : 'admin';
+  await adminUpdateUserTier(u.uid, u.tier || 'free', 0, nextRole, null, true);
+  await loadAdminData();
+}
+
 async function handleToggleUserTier(u) {
   const newTier = u.tier === 'pro' ? 'free' : 'pro';
   await adminUpdateUserTier(u.uid, newTier, 0, u.role || 'user');

@@ -271,16 +271,32 @@
                   </td>
 
                   <td class="p-3">
-                    <span
-                      class="px-2 py-0.5 rounded-full text-[10px] font-semibold"
-                      :class="u.role === 'admin' ? 'bg-purple-100 dark:bg-purple-950 text-purple-700 dark:text-purple-300' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'"
+                    <select
+                      :value="u.role || 'user'"
+                      @change="handleChangeUserRole(u, $event.target.value)"
+                      :disabled="u.email && u.email.toLowerCase() === 'aungkyawminn.aya@gmail.com'"
+                      class="px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase border transition cursor-pointer outline-none disabled:opacity-75 disabled:cursor-not-allowed"
+                      :class="u.role === 'admin' ? 'bg-purple-100 dark:bg-purple-950 text-purple-700 dark:text-purple-300 border-purple-300 dark:border-purple-800' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border-slate-200 dark:border-slate-700'"
                     >
-                      {{ u.role || 'user' }}
-                    </span>
+                      <option value="user">user</option>
+                      <option value="admin">admin</option>
+                    </select>
                   </td>
 
                   <td class="p-3 text-right">
                     <div class="inline-flex items-center gap-1.5 flex-wrap justify-end">
+                      <button
+                        v-if="!u.email || u.email.toLowerCase() !== 'aungkyawminn.aya@gmail.com'"
+                        @click="handleToggleUserRole(u)"
+                        class="px-2.5 py-1 rounded-lg text-[11px] font-semibold transition cursor-pointer"
+                        :class="u.role === 'admin'
+                          ? 'bg-purple-100 dark:bg-purple-950 hover:bg-purple-200 text-purple-700 dark:text-purple-300'
+                          : 'bg-slate-100 dark:bg-slate-800 hover:bg-purple-50 text-slate-600 dark:text-slate-300 hover:text-purple-600'"
+                        :title="`Switch role to ${u.role === 'admin' ? 'User' : 'Admin'}`"
+                      >
+                        {{ u.role === 'admin' ? 'Revoke Admin' : 'Make Admin' }}
+                      </button>
+
                       <button
                         @click="handleToggleUserTier(u)"
                         class="px-2.5 py-1 bg-indigo-50 dark:bg-indigo-950 hover:bg-indigo-100 text-indigo-600 dark:text-indigo-300 rounded-lg text-[11px] font-semibold transition cursor-pointer"
@@ -362,7 +378,7 @@
               </div>
 
               <!-- Quick Model Select Cards -->
-              <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
                 <button
                   type="button"
                   @click="configForm.aiModel = 'gemini-3.8-flash'"
@@ -389,6 +405,34 @@
                     </div>
                   </div>
                   <div class="text-[10px] font-mono text-indigo-600 dark:text-indigo-400 mt-2 font-medium">gemini-3.8-flash</div>
+                </button>
+
+                <button
+                  type="button"
+                  @click="configForm.aiModel = 'gemini-4-argon'"
+                  class="p-3 text-left rounded-xl border transition cursor-pointer flex flex-col justify-between"
+                  :class="configForm.aiModel === 'gemini-4-argon'
+                    ? 'bg-indigo-50 dark:bg-indigo-950/60 border-indigo-500 ring-2 ring-indigo-500/20'
+                    : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'"
+                >
+                  <div>
+                    <div class="flex items-center justify-between">
+                      <span class="font-bold text-xs text-slate-900 dark:text-white">Gemini 4 Argon</span>
+                      <span class="text-[9px] px-1.5 py-0.5 rounded font-bold bg-cyan-100 text-cyan-700 dark:bg-cyan-950 dark:text-cyan-300">Next-Gen</span>
+                    </div>
+                    <p class="text-[11px] text-slate-500 dark:text-slate-400 mt-1">Advanced Argon agentic model for smart schema engineering.</p>
+                    <div class="mt-2.5 space-y-1">
+                      <div class="flex items-center justify-between text-[10px]">
+                        <span class="text-slate-500">Rate:</span>
+                        <span class="font-bold text-cyan-600 dark:text-cyan-400 font-mono">2.0x Credits</span>
+                      </div>
+                      <div class="flex items-center justify-between text-[10px]">
+                        <span class="text-slate-500">API Cost:</span>
+                        <span class="font-mono text-slate-600 dark:text-slate-300">$0.15 / $0.60</span>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="text-[10px] font-mono text-indigo-600 dark:text-indigo-400 mt-2 font-medium">gemini-4-argon</div>
                 </button>
 
                 <button
@@ -512,7 +556,7 @@
                     v-model="configForm.aiModel"
                     type="text"
                     required
-                    placeholder="e.g. gemini-3.8-flash, gemini-3.1-pro-preview, gemini-2.5-flash"
+                    placeholder="e.g. gemini-3.8-flash, gemini-4-argon, gemini-3.1-pro-preview, gemini-2.5-flash"
                     class="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-mono font-bold text-indigo-600 dark:text-indigo-400 focus:ring-2 focus:ring-indigo-500"
                   />
                   <button
@@ -1279,6 +1323,7 @@ function handleCloneToStudio(tpl) {
 
 const activeModelCreditMultiplier = computed(() => {
   const m = (configForm.value.aiModel || '').toLowerCase();
+  if (m.includes('argon')) return 2.0;
   if (m.includes('pro')) return 5.0;
   if (m.includes('lite')) return 0.5;
   return 1.0;
@@ -1286,6 +1331,14 @@ const activeModelCreditMultiplier = computed(() => {
 
 const activeModelRateInfo = computed(() => {
   const m = (configForm.value.aiModel || '').toLowerCase().trim();
+  if (m.includes('argon')) {
+    return {
+      name: configForm.value.aiModel || 'Gemini 4 Argon',
+      multiplier: 2.0,
+      inputPerMillion: 0.15,
+      outputPerMillion: 0.60
+    };
+  }
   if (m.includes('pro')) {
     return {
       name: configForm.value.aiModel || 'Gemini 3.1 Pro Preview',
@@ -1312,6 +1365,7 @@ const activeModelRateInfo = computed(() => {
 
 const activeModelCostRateText = computed(() => {
   const m = (configForm.value.aiModel || '').toLowerCase();
+  if (m.includes('argon')) return '$0.15 in / $0.60 out per 1M tokens';
   if (m.includes('pro')) return '$1.25 in / $5.00 out per 1M tokens';
   if (m.includes('lite')) return '$0.0375 in / $0.15 out per 1M tokens';
   return '$0.075 in / $0.30 out per 1M tokens';
@@ -1426,6 +1480,19 @@ async function loadAdminData() {
 
 async function handleApprovePayment(requestId, status) {
   await adminApprovePayment(requestId, status);
+  await loadAdminData();
+}
+
+async function handleChangeUserRole(user, newRole) {
+  if (!user || !newRole || newRole === (user.role || 'user')) return;
+  await adminUpdateUserTier(user.uid, user.tier || 'free', 0, newRole, null, true);
+  await loadAdminData();
+}
+
+async function handleToggleUserRole(user) {
+  if (!user) return;
+  const nextRole = user.role === 'admin' ? 'user' : 'admin';
+  await adminUpdateUserTier(user.uid, user.tier || 'free', 0, nextRole, null, true);
   await loadAdminData();
 }
 

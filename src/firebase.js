@@ -28,7 +28,21 @@ import {
 import { getAnalytics, isSupported, logEvent } from 'firebase/analytics';
 import firebaseConfig from '../firebase-applet-config.json' with { type: 'json' };
 
-const app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApps()[0];
+// Dynamically use the custom domain (e.g. dbmaps.app) as authDomain when accessed from it,
+// so the Google Sign-In popup loads https://dbmaps.app/__/auth/handler via our server proxy
+// instead of https://dbmaps-13772.firebaseapp.com (which is blocked by ISPs in Myanmar).
+const runtimeFirebaseConfig = { ...firebaseConfig };
+if (typeof window !== 'undefined') {
+  const customAuthDomain = import.meta.env?.VITE_FIREBASE_AUTH_DOMAIN;
+  const host = window.location.hostname;
+  if (customAuthDomain) {
+    runtimeFirebaseConfig.authDomain = customAuthDomain;
+  } else if (host === 'dbmaps.app' || host.endsWith('.dbmaps.app')) {
+    runtimeFirebaseConfig.authDomain = host;
+  }
+}
+
+const app = getApps().length === 0 ? initializeApp(runtimeFirebaseConfig) : getApps()[0];
 
 // Use browserLocalPersistence (localStorage) as primary persistence with IndexedDB fallback.
 // This prevents 'Database is closing/hidden' errors when tab/iframe visibility changes or when auth popups open.

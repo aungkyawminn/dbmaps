@@ -1163,6 +1163,9 @@
       </div>
     </div>
 
+    <!-- TAB 6: PRESTO AI AGENT (INTERACTIVE CHAT & APPROVAL STAGE) -->
+    <PrestoAgentPanel v-else-if="state.activeTab === 'agent'" />
+
     <!-- Sidebar Bottom Actions Area: Collapse Toggle & Legal -->
     <div class="mt-auto border-t border-slate-200 dark:border-slate-700/80 bg-slate-50/70 dark:bg-slate-900/70 shrink-0">
       <!-- Collapse Sidebar Button -->
@@ -1329,6 +1332,7 @@ import {
   PanelLeftOpen,
   AlertTriangle
 } from 'lucide-vue-next';
+import PrestoAgentPanel from './PrestoAgentPanel.vue';
 
 function selectTabAndExpand(tabId) {
   state.activeTab = tabId;
@@ -1882,6 +1886,7 @@ const tabs = [
   { id: 'explorer', label: 'Databases & Schemas', shortLabel: 'Databases', icon: Database },
   { id: 'tables', label: 'Tables & Fields', shortLabel: 'Tables', icon: Layers },
   { id: 'relationships', label: 'Entity Relationships', shortLabel: 'Refs', icon: Link },
+  { id: 'agent', label: 'Presto AI Schema Agent', shortLabel: 'Presto AI', icon: Sparkles },
   { id: 'history', label: 'Version Control', shortLabel: 'History', icon: GitCommit },
   { id: 'settings', label: 'Dialect Settings', shortLabel: 'Dialect', icon: Settings }
 ];

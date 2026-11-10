@@ -531,24 +531,24 @@
                 <Sparkles class="w-6 h-6" />
               </div>
               <h3 class="text-lg font-bold text-slate-900 dark:text-white mb-2">
-                Presto AI Assistant
+                Presto AI Sidebar Agent
               </h3>
               <p class="text-xs sm:text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
-                Describe your requirements in plain English. Presto uses Gemini 3.8 Flash to generate complete, normalized database architectures with fields and relationships.
+                Work side-by-side with an interactive AI Database Architect in your left sidebar. Create new schemas, extend diagrams, or fix existing relationships with a staged approval workflow.
               </p>
             </div>
             <ul class="mt-4 pt-4 border-t border-slate-100 dark:border-slate-800/80 text-xs text-slate-500 dark:text-slate-400 space-y-1.5">
               <li class="flex items-center gap-1.5 font-medium text-slate-700 dark:text-slate-300">
                 <Check class="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-                Prompt to complete schema generation
+                New, Extend &amp; Fix/Edit agent modes
               </li>
               <li class="flex items-center gap-1.5 font-medium text-slate-700 dark:text-slate-300">
                 <Check class="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-                Schema optimization & normalization
+                Interactive proposal &amp; approval stage
               </li>
               <li class="flex items-center gap-1.5 font-medium text-slate-700 dark:text-slate-300">
                 <Check class="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-                Generates realistic dummy mock data
+                Column &amp; PK/FK inspector before apply
               </li>
             </ul>
           </div>
@@ -1331,27 +1331,27 @@ Ref: workspaces.owner_id > users.id [delete: cascade]`
       };
     case 'ai':
       return {
-        badge: 'Powered by Gemini 3.8 Flash',
-        title: 'Presto: Natural Language to Normalized Architecture',
-        description: 'Stop staring at a blank canvas. Simply describe your business domain or user stories, and Presto generates normalized tables, primary keys, foreign keys, and indexes in seconds.',
+        badge: 'Interactive Sidebar Agent • Gemini 3.8 Flash',
+        title: 'Presto Agent: Design, Extend & Fix Schemas with Approval Stage',
+        description: 'Docked right in your left sidebar, Presto acts as an interactive AI Database Architect. Prompt it to create new diagrams, add modules, or inspect and fix existing schemas—then review and approve proposed changes before they touch your canvas.',
         highlights: [
-          'Understands real-world business domains (e.g. Healthcare, Fintech, Logistics)',
-          'Auto-generates foreign key relationships with appropriate delete rules',
-          'Suggests schema optimizations, missing indexes, and normalization'
+          'Three dedicated modes: Create New, Extend Active, and Fix / Refactor Diagram',
+          'Interactive Approval Stage card with architectural summary & column inspector',
+          'Full context awareness of your active tables, primary keys, and foreign keys'
         ],
         icon: Sparkles,
-        actionText: 'Generate Schema with Presto AI',
+        actionText: 'Launch Presto AI Agent',
         action: () => {
           openAiGenAndLaunch();
         },
-        mockTitle: 'Presto Prompt & Output',
-        mockContent: `Prompt: "A multi-tenant SaaS billing platform with organizations, subscriptions, invoices, and payment methods."
+        mockTitle: 'Presto Sidebar Agent (Proposal & Approval)',
+        mockContent: `User [Fix Mode]: "Normalize user addresses and add missing foreign keys to orders."
 
-Presto Result:
-✓ Created 5 normalized tables: organizations, subscriptions, plans, invoices, payments
-✓ Linked 6 foreign key constraints with ON DELETE CASCADE
-✓ Configured status enums and decimal currency precisions
-✓ Ready to inspect on ERD canvas!`
+Presto Agent Proposal (Awaiting Approval):
+✓ Extracted 'customer_addresses' table (PK: id, FK: customer_id > customers.id)
+✓ Linked orders.shipping_address_id > customer_addresses.id (N:1)
+✓ Added created_at and updated_at audit timestamps
+[✓ Approve & Apply Changes]   [✕ Discard]`
       };
     case 'docs':
       return {
