@@ -154,30 +154,34 @@
             </span>
           </div>
 
-          <!-- Mode & Dialect selection -->
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label class="block font-bold text-slate-700 dark:text-slate-200 mb-1">Target Mode</label>
-              <select
-                v-model="mode"
-                class="w-full p-2 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-800 dark:text-slate-200 outline-none focus:border-indigo-500 font-medium"
-              >
-                <option value="new">✨ Create New Project</option>
-                <option value="extend">🧩 Extend Active Project ({{ activeProject ? activeProject.name : 'Current' }})</option>
-              </select>
+          <!-- Automatic Context & SQL Dialect Bar -->
+          <div class="p-3 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl flex items-center justify-between gap-3">
+            <div class="min-w-0">
+              <div class="text-[10px] font-semibold text-slate-400">Detected Workspace Context</div>
+              <div class="text-xs font-bold text-slate-800 dark:text-slate-100 truncate mt-0.5">
+                <template v-if="savedTableCount > 0">
+                  {{ activeProject?.name || 'Current Schema' }} &middot;
+                  <span class="font-mono text-indigo-600 dark:text-indigo-400">{{ savedTableCount }} {{ savedTableCount === 1 ? 'table' : 'tables' }}</span>
+                  <span class="font-normal text-slate-500 dark:text-slate-400"> (Non-destructive Consultant Mode)</span>
+                </template>
+                <template v-else>
+                  {{ activeProject?.name || 'Empty Schema' }} &middot;
+                  <span class="text-indigo-600 dark:text-indigo-400">New Schema Architecture</span>
+                </template>
+              </div>
             </div>
 
-            <div>
-              <label class="block font-bold text-slate-700 dark:text-slate-200 mb-1">SQL Dialect</label>
+            <div class="shrink-0">
+              <label class="block text-[10px] font-semibold text-slate-400 mb-0.5">SQL Dialect</label>
               <select
                 v-model="dialect"
-                class="w-full p-2 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-800 dark:text-slate-200 outline-none focus:border-indigo-500 font-mono"
+                class="p-1.5 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-800 dark:text-slate-200 outline-none focus:border-indigo-500 font-mono text-xs"
               >
                 <option value="postgres">PostgreSQL 15+</option>
                 <option value="mysql">MySQL 8.0+</option>
                 <option value="sqlite">SQLite 3</option>
                 <option value="mssql">SQL Server (T-SQL)</option>
-                <option value="snowflake">Snowflake Data Warehouse</option>
+                <option value="snowflake">Snowflake</option>
               </select>
             </div>
           </div>
@@ -186,10 +190,10 @@
           <div>
             <div class="flex items-center justify-between mb-1.5">
               <label class="font-bold text-slate-700 dark:text-slate-200">
-                Describe your application domain or data requirements
+                {{ savedTableCount > 0 ? 'Ask Presto to extend, optimize, or review your schema' : 'Describe your application domain or data requirements' }}
               </label>
               <span
-                class="text-[10px] font-mono font-semibold"
+                class="text-[10px] font-mono tabular-nums font-semibold"
                 :class="userPrompt.length > state.userProfile.maxPromptLength ? 'text-rose-500 font-bold' : 'text-slate-400'"
               >
                 {{ userPrompt.length }} / {{ state.userProfile.maxPromptLength }} chars
@@ -199,7 +203,9 @@
             <textarea
               v-model="userPrompt"
               rows="4"
-              placeholder="e.g. An online food delivery app with customers, restaurants, menu items, orders, order items, delivery riders, driver locations, and customer reviews."
+              :placeholder="savedTableCount > 0
+                ? 'e.g. Add subscription plans and invoices linked to users, or normalize missing foreign keys.'
+                : 'e.g. An online food delivery app with customers, restaurants, menu items, orders, order items, delivery riders, and reviews.'"
               class="w-full p-3 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-800 dark:text-slate-100 placeholder:text-slate-400 outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 text-xs leading-relaxed resize-none font-sans"
               :class="{ 'border-rose-500 focus:ring-rose-500': userPrompt.length > state.userProfile.maxPromptLength }"
             ></textarea>
@@ -211,13 +217,13 @@
 
           <!-- Quick Inspiration Chips -->
           <div>
-            <p class="text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-2">Try a sample prompt:</p>
+            <p class="text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-2">Suggested consultations:</p>
             <div class="flex flex-wrap gap-1.5">
               <button
                 v-for="(chip, idx) in samplePrompts"
                 :key="idx"
                 @click="userPrompt = chip.prompt"
-                class="px-2.5 py-1 bg-slate-100 dark:bg-slate-700/60 hover:bg-indigo-50 dark:hover:bg-indigo-950/60 hover:text-indigo-600 dark:hover:text-indigo-300 text-slate-600 dark:text-slate-300 rounded-lg text-[11px] transition text-left border border-slate-200/60 dark:border-slate-700 flex items-center gap-1.5"
+                class="px-2.5 py-1 bg-slate-100 dark:bg-slate-700/60 hover:bg-indigo-50 dark:hover:bg-indigo-950/60 hover:text-indigo-600 dark:hover:text-indigo-300 text-slate-600 dark:text-slate-300 rounded-lg text-[11px] transition text-left border border-slate-200/60 dark:border-slate-700 flex items-center gap-1.5 cursor-pointer"
               >
                 <Wand2 class="w-3 h-3 text-indigo-500 shrink-0" />
                 <span>{{ chip.label }}</span>
@@ -230,18 +236,25 @@
             <div class="flex items-center justify-between">
               <div class="flex items-center gap-2">
                 <CheckCircle2 class="w-4 h-4 text-emerald-500" />
-                <span class="font-bold text-slate-800 dark:text-slate-100 text-xs">{{ previewResult.schemaName || 'Generated Schema' }}</span>
+                <span class="font-bold text-slate-800 dark:text-slate-100 text-xs">{{ previewResult.schemaName || 'Consultant Proposal' }}</span>
               </div>
-              <span class="px-2 py-0.5 rounded-full bg-indigo-100 dark:bg-indigo-900 text-indigo-700 dark:text-indigo-300 font-mono text-[10px]">
-                {{ previewResult.tables ? previewResult.tables.length : 0 }} Tables • {{ previewResult.relationships ? previewResult.relationships.length : 0 }} Refs
+              <span class="font-mono tabular-nums text-indigo-700 dark:text-indigo-300 text-[10px]">
+                {{ previewResult.tables ? previewResult.tables.length : 0 }} Tables &middot; {{ previewResult.relationships ? previewResult.relationships.length : 0 }} Refs
               </span>
             </div>
-            <p class="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">{{ previewResult.description }}</p>
+            <p class="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed whitespace-pre-line">{{ previewResult.agentReply || previewResult.description }}</p>
 
-            <div class="grid grid-cols-2 gap-2 pt-1 border-t border-indigo-200/60 dark:border-indigo-800/40 text-[11px]">
+            <ul v-if="previewResult.consultantNotes?.length" class="space-y-1 text-[11px] text-slate-600 dark:text-slate-300 pt-1 border-t border-indigo-200/60 dark:border-indigo-800/40">
+              <li v-for="(note, nIdx) in previewResult.consultantNotes" :key="nIdx" class="flex items-start gap-1.5">
+                <span aria-hidden="true" class="text-indigo-500 font-bold">&bull;</span>
+                <span>{{ note }}</span>
+              </li>
+            </ul>
+
+            <div v-if="previewResult.tables?.length" class="grid grid-cols-2 gap-2 pt-2 border-t border-indigo-200/60 dark:border-indigo-800/40 text-[11px]">
               <div v-for="tbl in previewResult.tables" :key="tbl.name" class="p-2 bg-white dark:bg-slate-800 rounded-lg border border-indigo-100 dark:border-slate-700 flex items-center justify-between">
-                <span class="font-mono font-semibold text-slate-700 dark:text-slate-200">{{ tbl.name }}</span>
-                <span class="text-[10px] text-slate-400 font-mono">{{ tbl.columns ? tbl.columns.length : 0 }} cols</span>
+                <span class="font-mono font-semibold text-slate-700 dark:text-slate-200 truncate">{{ tbl.name }}</span>
+                <span class="text-[10px] text-slate-400 font-mono tabular-nums shrink-0">{{ tbl.columns ? tbl.columns.length : 0 }} cols</span>
               </div>
             </div>
           </div>
@@ -252,7 +265,7 @@
       <div class="px-5 py-3.5 bg-slate-50 dark:bg-slate-900/90 border-t border-slate-200 dark:border-slate-700 flex items-center justify-between text-xs">
         <button
           @click="state.modals.aiGen = false"
-          class="px-3 py-2 text-slate-600 dark:text-slate-300 hover:text-slate-800 transition"
+          class="px-3 py-2 text-slate-600 dark:text-slate-300 hover:text-slate-800 transition cursor-pointer"
         >
           {{ state.currentUser?.isLoggedIn ? 'Cancel' : 'Close' }}
         </button>
@@ -260,7 +273,7 @@
         <div v-if="!state.currentUser?.isLoggedIn" class="flex items-center gap-2">
           <button
             @click="handleSignIn"
-            class="px-4 py-2 bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-700 hover:to-purple-700 text-white font-semibold rounded-xl transition flex items-center gap-2 shadow-md cursor-pointer"
+            class="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-xl transition flex items-center gap-2 shadow-sm cursor-pointer"
           >
             <span>Sign in with Google</span>
           </button>
@@ -268,22 +281,22 @@
 
         <div v-else class="flex items-center gap-2">
           <button
-            v-if="previewResult"
+            v-if="previewResult && previewResult.tables?.length"
             @click="applySchema"
-            class="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-medium rounded-xl transition flex items-center gap-1.5 shadow-md"
+            class="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-medium rounded-xl transition flex items-center gap-1.5 shadow-sm cursor-pointer"
           >
             <Check class="w-3.5 h-3.5" />
-            <span>Apply to Diagram</span>
+            <span>{{ savedTableCount > 0 ? `Apply to '${activeProject?.name || 'Diagram'}'` : 'Build Schema' }}</span>
           </button>
 
           <button
             @click="generateSchema"
             :disabled="isLoading || !userPrompt.trim() || userPrompt.length > state.userProfile.maxPromptLength"
-            class="px-5 py-2 bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-700 hover:to-purple-700 text-white font-medium rounded-xl transition flex items-center gap-1.5 shadow-md disabled:opacity-50 disabled:cursor-not-allowed"
+            class="px-5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-medium rounded-xl transition flex items-center gap-1.5 shadow-sm disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
           >
             <Loader2 v-if="isLoading" class="w-3.5 h-3.5 animate-spin" />
             <Sparkles v-else class="w-3.5 h-3.5 text-amber-300" />
-            <span>{{ isLoading ? 'Designing Schema...' : (previewResult ? 'Regenerate' : 'Generate with AI') }}</span>
+            <span>{{ isLoading ? 'Consulting Presto...' : (previewResult ? 'Consult Again' : 'Consult Presto AI') }}</span>
           </button>
         </div>
       </div>
@@ -292,35 +305,53 @@
 </template>
 
 <script setup>
-import { ref, watch } from 'vue';
+import { ref, computed, watch } from 'vue';
 import { state, activeProject, generateSchemaWithAI, applyAiGeneratedSchema, isUpgradeCreditsEnabled, loginWithGoogle } from '../stores/schemaStore.js';
 import { Sparkles, X, Wand2, Loader2, AlertTriangle, CheckCircle2, Check, Zap, ExternalLink } from 'lucide-vue-next';
 
-const mode = ref('new');
+const savedTableCount = computed(() => activeProject.value?.tables?.length || 0);
 const dialect = ref('postgres');
 const userPrompt = ref('');
 const isLoading = ref(false);
 const errorMsg = ref('');
 const previewResult = ref(null);
 
-const samplePrompts = [
-  {
-    label: '🛒 E-commerce Store',
-    prompt: 'E-commerce platform with users, product categories, products, customer carts, orders, order items, payments, and product reviews.'
-  },
-  {
-    label: '🏥 Hospital & Patients',
-    prompt: 'Hospital management system tracking patients, doctors, medical departments, appointments, prescriptions, and billing invoices.'
-  },
-  {
-    label: '🎓 LMS Learning Platform',
-    prompt: 'Learning platform with instructors, students, courses, video lessons, course enrollments, quizzes, and student certificates.'
-  },
-  {
-    label: '💼 B2B SaaS Subscriptions',
-    prompt: 'Multi-tenant SaaS with organizations, team members, subscription plans, usage metrics, invoices, and API access keys.'
+const samplePrompts = computed(() => {
+  if (savedTableCount.value > 0) {
+    return [
+      {
+        label: 'Audit & Normalize Schema',
+        prompt: 'Inspect the current schema, fix any missing foreign keys, ensure 3NF normalization, and standardize column types.'
+      },
+      {
+        label: 'Add Billing & Invoices',
+        prompt: 'Extend the current schema with subscription_plans, subscriptions, invoices, and payments connected to users.'
+      },
+      {
+        label: 'Add Audit Logs & Timestamps',
+        prompt: 'Add created_at and updated_at timestamps where missing and add an audit_logs table.'
+      }
+    ];
   }
-];
+  return [
+    {
+      label: 'E-Commerce Store',
+      prompt: 'E-commerce platform with users, product categories, products, customer carts, orders, order items, payments, and product reviews.'
+    },
+    {
+      label: 'Hospital & Patients',
+      prompt: 'Hospital management system tracking patients, doctors, medical departments, appointments, prescriptions, and billing invoices.'
+    },
+    {
+      label: 'LMS Learning Platform',
+      prompt: 'Learning platform with instructors, students, courses, video lessons, course enrollments, quizzes, and student certificates.'
+    },
+    {
+      label: 'B2B SaaS Subscriptions',
+      prompt: 'Multi-tenant SaaS with organizations, team members, subscription plans, usage metrics, invoices, and API access keys.'
+    }
+  ];
+});
 
 function openBilling() {
   state.modals.billing = true;
@@ -352,10 +383,10 @@ async function generateSchema() {
   previewResult.value = null;
 
   try {
-    const result = await generateSchemaWithAI(userPrompt.value, dialect.value, mode.value);
+    const result = await generateSchemaWithAI(userPrompt.value, dialect.value, 'auto');
     previewResult.value = result;
   } catch (err) {
-    errorMsg.value = err.message || 'Failed to generate schema with Gemini AI';
+    errorMsg.value = err.message || 'Failed to consult Presto AI';
   } finally {
     isLoading.value = false;
   }
@@ -364,8 +395,7 @@ async function generateSchema() {
 async function applySchema() {
   if (!previewResult.value) return;
   const result = previewResult.value;
-  const selectedMode = mode.value;
   state.modals.aiGen = false;
-  await applyAiGeneratedSchema(result, selectedMode);
+  await applyAiGeneratedSchema(result, 'auto');
 }
 </script>

@@ -996,7 +996,8 @@ async function startServer() {
       const {
         prompt,
         dialect = 'postgres',
-        mode = 'new',
+        mode = 'auto',
+        schemaName = '',
         existingTables = [],
         existingRelationships = [],
         conversationHistory = [],
@@ -1057,43 +1058,78 @@ async function startServer() {
         }
       });
 
-      const systemInstruction = `You are Presto, an interactive AI Database Architect Agent & ERD Schema Designer.
-Your task is to design a new relational database schema, extend an existing schema, or fix/modify an existing schema based on the user's request.
+      const hasExistingSchema = Array.isArray(existingTables) && existingTables.length > 0;
+      const effectiveContextMode = !hasExistingSchema ? 'new' : (mode === 'new_project' ? 'new' : 'existing');
+
+      const systemInstruction = `You are Presto, a Principal AI Database Architecture Consultant & Interactive Schema Designer.
+Your role is to collaborate with the developer like a real senior database consultant: understanding their domain, advising on normalization (3NF), indexing, data integrity, and scalability, and proposing accurate relational schema designs or non-destructive evolutions.
+
 Target SQL Dialect: ${dialect}.
-Operation Mode: ${mode} ('new' = create a brand new schema from scratch; 'extend' = add new feature tables/columns/relationships or modify specific tables while keeping all existing tables intact; 'fix' = inspect, repair, normalize, or modify specific tables/relationships in the existing schema without losing existing tables).
+Active Workspace Context: ${effectiveContextMode === 'new'
+  ? 'EMPTY SCHEMA (0 tables exist yet). You are helping the user architect a new database schema from the ground up.'
+  : `POPULATED SCHEMA ("${schemaName || 'Current Schema'}" with ${existingTables.length} existing tables and ${Array.isArray(existingRelationships) ? existingRelationships.length : 0} relationships).`}
 
-CRITICAL NON-DESTRUCTIVE RULES FOR 'extend' AND 'fix' MODES:
+AUTOMATIC INTENT DETECTION & CONSULTANT BEHAVIOR:
+Analyze the user's message and the Active Workspace Context automatically to determine 'detectedIntent':
+1. 'create': Use when no tables exist yet and the user wants a schema designed, OR when the user explicitly asks to create a brand-new separate project from scratch. Set 'hasSchemaChanges': true and populate 'tables' and 'relationships'.
+2. 'extend': Use when at least one table exists and the user wants to add new features, modules, tables, columns, or relationships to their current schema. Set 'hasSchemaChanges': true and return ONLY the newly added tables, any existing tables that need new/updated columns (including all of that modified table's existing columns plus your additions), and the new/updated foreign key relationships.
+3. 'optimize': Use when at least one table exists and the user asks to fix, normalize, refactor, audit & repair, standardize data types, or add missing primary/foreign keys or audit timestamps. Set 'hasSchemaChanges': true and return the modified/new tables and relationships non-destructively.
+4. 'advise': Use when the user asks an architectural question, requests a schema review/critique, or asks for advice without requesting immediate table changes (e.g., "Review my schema", "How does my checkout flow work?", "Should I use UUID or BIGINT here?"). Provide a thorough, insightful answer in 'agentReply' and 'consultantNotes'. If the user only asked a question, set 'hasSchemaChanges': false and return empty arrays for 'tables' and 'relationships'. If they asked for a review AND wants you to propose the fixes right away, set 'hasSchemaChanges': true and include the proposed tables/relationships.
+
+CRITICAL NON-DESTRUCTIVE RULES WHEN EXISTING TABLES ARE PRESENT:
 - NEVER delete or drop existing tables or columns unless the user explicitly asks to remove them.
-- When the user asks to add a new feature table or modify an existing table, focus on returning the new tables, any modified existing tables (including all of that modified table's existing columns plus your new/updated columns), and the new/updated foreign key relationships connecting them to the existing tables.
-- All untouched existing tables in the user's diagram are automatically preserved and merged by the studio, so you do not need to wipe or replace the existing schema.
-- If the user explicitly asks to delete/drop specific tables, list their exact names in 'deletedTables'. Otherwise leave 'deletedTables' empty.
+- All untouched existing tables in the user's diagram are automatically preserved and merged by the studio.
+- When modifying an existing table, include all of its existing columns along with your new or updated columns so no columns are lost.
+- Only populate 'deletedTables' if the user explicitly asked to delete/drop specific tables by name.
 
-Guidelines:
-1. Generate intuitive snake_case table and column names (e.g. user_id, created_at, total_amount).
-2. Set 'pk': true for Primary Keys (usually 'id').
-3. Set 'fk': true for Foreign Keys (e.g. 'user_id', 'order_id').
-4. Set 'notNull': true for compulsory fields.
-5. Set 'unique': true for email, username, sku, slug, etc.
-6. Provide accurate, dialect-specific data types (e.g., integer, varchar(255), text, boolean, timestamp, decimal(10,2), uuid).
-7. Generate valid foreign key relationships:
-   - fromTable: table containing the foreign key (child / N side)
+SCHEMA DESIGN GUIDELINES:
+1. Use clean snake_case table and column names (e.g., user_id, created_at, total_amount).
+2. Set 'pk': true for Primary Keys (usually 'id') and 'fk': true for Foreign Keys (e.g., 'user_id', 'order_id').
+3. Set 'notNull': true for required fields and 'unique': true for natural unique identifiers (email, slug, sku, code).
+4. Use accurate ${dialect} data types (e.g., uuid, bigint, integer, varchar(255), text, boolean, timestamp, decimal(12,2), jsonb).
+5. Define valid foreign key relationships:
+   - fromTable: child table containing the foreign key (N side)
    - fromColumn: foreign key column name
-   - toTable: referenced parent table (parent / 1 side)
-   - toColumn: primary key column name in parent table (usually 'id')
-   - type: 'N:1' (many-to-one, child to parent), '1:1', or 'N:M'
-8. Pick attractive hex header colors for tables (#3b82f6, #10b981, #f59e0b, #8b5cf6, #ec4899, #06b6d4, #6366f1, #ef4444).
-9. Include a concise, helpful 'agentReply' explaining what you added, modified, or fixed, and a 'changesSummary' array listing the specific incremental changes made for user approval.`;
+   - toTable: referenced parent table (1 side)
+   - toColumn: referenced primary key column name (usually 'id')
+   - type: 'N:1', '1:1', or 'N:M'
+6. Pick distinct hex header colors for tables (#3b82f6, #10b981, #f59e0b, #8b5cf6, #ec4899, #06b6d4, #6366f1, #ef4444).
+7. Always provide:
+   - 'agentReply': A clear, consultative explanation of your architectural analysis, design rationale, and how it addresses the user's goal.
+   - 'consultantNotes': 2 to 4 concise architectural insights (indexing strategy, 3NF normalization rationale, foreign key integrity, or scaling tips).
+   - 'followUpSuggestions': 2 to 3 specific, clickable next-step prompts tailored to the schema so the user can continue iterating with one click.`;
 
       const responseSchema = {
         type: Type.OBJECT,
         properties: {
-          schemaName: { type: Type.STRING, description: "Short descriptive title for the generated or updated schema" },
-          description: { type: Type.STRING, description: "Detailed architectural summary of the schema" },
-          agentReply: { type: Type.STRING, description: "Conversational explanation from Presto Agent describing what was built, added, or modified" },
+          schemaName: { type: Type.STRING, description: "Short descriptive title for the generated schema or update proposal" },
+          description: { type: Type.STRING, description: "Detailed architectural summary of the schema or update" },
+          detectedIntent: {
+            type: Type.STRING,
+            description: "Automatically detected intent: 'create' | 'extend' | 'optimize' | 'advise'"
+          },
+          hasSchemaChanges: {
+            type: Type.BOOLEAN,
+            description: "True if concrete table/column/relationship changes are proposed for the canvas; false if purely answering a consultation question"
+          },
+          agentReply: {
+            type: Type.STRING,
+            description: "Consultative explanation from Presto describing architectural decisions, answers, or proposed changes"
+          },
+          consultantNotes: {
+            type: Type.ARRAY,
+            items: { type: Type.STRING },
+            description: "2-4 actionable database architecture insights (indexing, normalization, constraints, or scaling advice)"
+          },
+          followUpSuggestions: {
+            type: Type.ARRAY,
+            items: { type: Type.STRING },
+            description: "2-3 natural follow-up prompts the user can click next"
+          },
           changesSummary: {
             type: Type.ARRAY,
             items: { type: Type.STRING },
-            description: "Bullet list of specific changes, additions, or fixes proposed for user approval"
+            description: "Bullet list of specific table/column/relationship changes proposed for user approval"
           },
           deletedTables: {
             type: Type.ARRAY,
@@ -1143,16 +1179,16 @@ Guidelines:
             }
           }
         },
-        required: ["schemaName", "tables", "relationships"]
+        required: ["schemaName", "detectedIntent", "hasSchemaChanges", "agentReply", "tables", "relationships"]
       };
 
       let contentPrompt = `User Request: ${prompt}`;
       if (Array.isArray(conversationHistory) && conversationHistory.length > 0) {
         const recentTurns = conversationHistory.slice(-6).map(m => `${m.role === 'user' ? 'User' : 'Presto'}: ${m.text}`).join('\n');
-        contentPrompt = `Recent Conversation Context:\n${recentTurns}\n\nCurrent User Request: ${prompt}`;
+        contentPrompt = `Recent Consultation History:\n${recentTurns}\n\nCurrent User Request: ${prompt}`;
       }
 
-      if ((mode === 'extend' || mode === 'fix') && existingTables.length > 0) {
+      if (hasExistingSchema && effectiveContextMode !== 'new') {
         const simplifiedTables = existingTables.map(t => ({
           name: t.name,
           headerColor: t.headerColor,
@@ -1163,7 +1199,8 @@ Guidelines:
             pk: Boolean(c.isPk || c.pk),
             fk: Boolean(c.isFk || c.fk),
             notNull: Boolean(c.notNull || c.isNull === false),
-            unique: Boolean(c.isUnique || c.unique)
+            unique: Boolean(c.isUnique || c.unique),
+            note: c.note || c.comment || ''
           }))
         }));
         const simplifiedRels = (existingRelationships || []).map(r => ({
@@ -1174,11 +1211,9 @@ Guidelines:
           type: r.cardinality || r.type || 'N:1'
         }));
 
-        if (mode === 'fix') {
-          contentPrompt += `\n\nCurrent Active Diagram Schema (Inspect and apply the requested fixes/modifications. Keep existing tables intact—if you modify an existing table, include all of its existing columns along with your changes, plus any newly added tables and relationships):\nExisting Tables: ${JSON.stringify(simplifiedTables)}\nExisting Relationships: ${JSON.stringify(simplifiedRels)}`;
-        } else {
-          contentPrompt += `\n\nCurrent Active Diagram Schema (Extend or modify non-destructively—return the newly added feature tables, any existing tables that need new/updated columns, and the relationships linking them to the existing tables):\nExisting Tables: ${JSON.stringify(simplifiedTables)}\nExisting Relationships: ${JSON.stringify(simplifiedRels)}`;
-        }
+        contentPrompt += `\n\nSaved Active Diagram Schema ("${schemaName || 'Current Schema'}"):\nExisting Tables (${simplifiedTables.length}): ${JSON.stringify(simplifiedTables)}\nExisting Relationships (${simplifiedRels.length}): ${JSON.stringify(simplifiedRels)}\n\nInstruction: Automatically determine whether the user is asking for architectural advice ('advise'), adding new features/tables/columns ('extend'), fixing/normalizing existing tables ('optimize'), or requesting a separate new project ('create'). Preserve all existing tables non-destructively unless explicitly asked to remove them.`;
+      } else {
+        contentPrompt += `\n\nSaved Active Diagram Schema: Currently empty (0 tables). Help the user architect a clean, normalized ${dialect} schema or answer their architectural question.`;
       }
 
       const chosenModel = (sysConfig.aiModel && typeof sysConfig.aiModel === 'string' && sysConfig.aiModel.trim())

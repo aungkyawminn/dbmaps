@@ -3475,8 +3475,20 @@ export function restoreCommit(commitId) {
   const commit = proj.history.find(h => h.id === commitId);
   if (commit && commit.snapshotTables) {
     proj.tables = JSON.parse(JSON.stringify(commit.snapshotTables));
-    proj.relationships = JSON.parse(JSON.stringify(commit.snapshotRelationships));
+    proj.relationships = JSON.parse(JSON.stringify(commit.snapshotRelationships || []));
+    normalizeTableKeys(proj.tables, proj.relationships);
+    proj.customDbml = generateDBML(
+      proj.tables,
+      proj.relationships,
+      proj.name,
+      {
+        enums: proj.enums || [],
+        tableGroups: proj.tableGroups || [],
+        projectConfig: proj.projectConfig || null
+      }
+    );
     proj.updatedAt = new Date().toISOString();
+    state.canvasFitTrigger = Date.now();
     syncActiveProjectToFirestore();
     addToast('Version Restored', `Restored schema to "${commit.versionName}"`, 'info');
   }
@@ -4561,8 +4573,8 @@ export function openPrestoAiWithAuthCheck() {
   return true;
 }
 
-// Generate schema with server-side Gemini API + Token Metering
-export async function generateSchemaWithAI(prompt, dialect = 'postgres', mode = 'new', conversationHistory = []) {
+// Generate schema with server-side Gemini API + Token Metering (Auto-detects new vs existing schema context)
+export async function generateSchemaWithAI(prompt, dialect = 'postgres', mode = 'auto', conversationHistory = []) {
   if (!state.currentUser || !state.currentUser.isLoggedIn) {
     state.authModalPromptReason = 'ai_presto';
     state.modals.auth = true;
@@ -4570,8 +4582,13 @@ export async function generateSchemaWithAI(prompt, dialect = 'postgres', mode = 
   }
 
   const proj = activeProject.value;
-  const existingTables = (proj && (mode === 'extend' || mode === 'fix')) ? proj.tables : [];
-  const existingRelationships = (proj && (mode === 'extend' || mode === 'fix')) ? proj.relationships : [];
+  const hasSavedTables = Boolean(proj && Array.isArray(proj.tables) && proj.tables.length > 0);
+  const effectiveMode = mode === 'new_project'
+    ? 'new_project'
+    : (hasSavedTables ? 'existing' : 'new');
+
+  const existingTables = (hasSavedTables && effectiveMode !== 'new_project') ? proj.tables : [];
+  const existingRelationships = (hasSavedTables && effectiveMode !== 'new_project') ? (proj.relationships || []) : [];
 
   const headers = await getAuthHeaders();
   const response = await fetch('/api/generate-schema', {
@@ -4580,7 +4597,8 @@ export async function generateSchemaWithAI(prompt, dialect = 'postgres', mode = 
     body: JSON.stringify({
       prompt,
       dialect,
-      mode,
+      mode: effectiveMode,
+      schemaName: proj?.name || 'Current Schema',
       existingTables,
       existingRelationships,
       conversationHistory,
@@ -4608,7 +4626,7 @@ export async function generateSchemaWithAI(prompt, dialect = 'postgres', mode = 
       ? ` (~$${data.usage.estimatedCostUsd.toFixed(5)})`
       : '';
     addToast(
-      'AI Schema Generated',
+      'Presto Consultant Response',
       `Deducted ${creditsUsed.toLocaleString()} credits (${modelUsed}) for ${rawTokens.toLocaleString()} tokens${costText}. ${data.usage.creditsRemaining.toLocaleString()} remaining.`,
       'info'
     );
@@ -4617,10 +4635,20 @@ export async function generateSchemaWithAI(prompt, dialect = 'postgres', mode = 
   return data.schema;
 }
 
-export async function applyAiGeneratedSchema(aiResult, mode = 'new') {
-  if (!aiResult || !aiResult.tables) return;
+export async function applyAiGeneratedSchema(aiResult, mode = 'auto') {
+  if (!aiResult || (!Array.isArray(aiResult.tables) && !Array.isArray(aiResult.deletedTables))) return;
 
-  if (mode === 'new') {
+  const proj = activeProject.value;
+  const hasExistingTables = Boolean(proj && Array.isArray(proj.tables) && proj.tables.length > 0);
+
+  // Create a separate project only if there is no active project, the active empty project is a static sample,
+  // or the user explicitly requested a separate project while on an already-populated diagram.
+  const shouldCreateSeparateProject =
+    !proj ||
+    mode === 'new_project' ||
+    (!hasExistingTables && isSampleProjectId(proj.id));
+
+  if (shouldCreateSeparateProject) {
     const isAuth = Boolean(state.currentUser?.isLoggedIn && auth.currentUser);
     const currentOwnerUid = isAuth ? auth.currentUser.uid : (state.currentUser?.id || 'guest');
     const currentOwnerEmail = state.currentUser?.email || (auth.currentUser ? auth.currentUser.email : '') || '';
@@ -4632,14 +4660,14 @@ export async function applyAiGeneratedSchema(aiResult, mode = 'new') {
       id: newProjId,
       folderId: targetFolderId,
       name: aiResult.schemaName || 'AI Generated Schema',
-      description: aiResult.description || 'Generated with Gemini AI',
+      description: aiResult.description || 'Architected with Presto AI Consultant',
       dialect: activeProject.value?.dialect || 'postgres',
       accessMode: determinedAccessMode,
       sharePassword: '',
       allowedEmails: isAuth && currentOwnerEmail ? [currentOwnerEmail.toLowerCase()] : [],
       ownerUid: currentOwnerUid,
       ownerEmail: currentOwnerEmail,
-      tables: aiResult.tables.map((t, idx) => ({
+      tables: (aiResult.tables || []).map((t, idx) => ({
         id: 'tbl-ai-' + Date.now() + '-' + idx,
         name: t.name,
         headerColor: t.headerColor || '#3b82f6',
@@ -4815,18 +4843,93 @@ export async function applyAiGeneratedSchema(aiResult, mode = 'new') {
       autoArrangeTables('flow');
       state.canvasFitTrigger = Date.now();
 
-      // 11. Ensure Explorer tab is active so the newly created schema is visible in the sidebar
-      state.activeTab = 'explorer';
+      // 11. Save initial AI version checkpoint after layout positions are finalized
+      const activeNewProj = activeProject.value;
+      let savedVersion = null;
+      if (activeNewProj) {
+        if (!Array.isArray(activeNewProj.history)) activeNewProj.history = [];
+        const initialDesc =
+          (Array.isArray(aiResult.changesSummary) && aiResult.changesSummary.length > 0
+            ? aiResult.changesSummary.slice(0, 3).join(' • ')
+            : aiResult.description) ||
+          `Initial architecture generated by Presto AI (${activeNewProj.tables.length} tables, ${activeNewProj.relationships.length} relationships).`;
 
-      addToast('AI Schema Created', `Generated '${newProjectObj.name}' with ${newProjectObj.tables.length} tables.`, 'success');
+        savedVersion = {
+          id: 'v-ai-' + Date.now(),
+          versionName: `v1.0 — ${aiResult.schemaName || activeNewProj.name}`,
+          description: initialDesc,
+          createdAt: new Date().toISOString(),
+          author: `${state.currentUser.name || 'Developer'} (via Presto AI)`,
+          source: 'presto-ai',
+          tablesCount: activeNewProj.tables.length,
+          relationshipsCount: activeNewProj.relationships.length,
+          snapshotTables: JSON.parse(JSON.stringify(activeNewProj.tables)),
+          snapshotRelationships: JSON.parse(JSON.stringify(activeNewProj.relationships))
+        };
+        activeNewProj.history.unshift(savedVersion);
+        syncActiveProjectToFirestore(activeNewProj.id);
+      }
+
+      addToast(
+        'AI Schema & Version Saved',
+        `Generated '${newProjectObj.name}' (${newProjectObj.tables.length} tables) and saved checkpoint ${savedVersion?.versionName || 'v1.0'}.`,
+        'success'
+      );
+      return { savedVersion };
     }
+    return { savedVersion: null };
   } else {
-    // Non-destructive smart merge for both 'extend' and 'fix' modes on the active project
-    const proj = activeProject.value;
-    if (!proj) return;
+    // Populate empty user schema in-place OR non-destructively merge into existing populated schema
+    if (!proj) return { savedVersion: null };
+    const wasEmptySchema = !hasExistingTables;
 
     if (!Array.isArray(proj.tables)) proj.tables = [];
     if (!Array.isArray(proj.relationships)) proj.relationships = [];
+    if (!Array.isArray(proj.history)) proj.history = [];
+
+    // Capture a pre-AI safety checkpoint if the existing populated schema has unsaved changes since its last checkpoint
+    if (!wasEmptySchema && proj.tables.length > 0) {
+      const latestCommit = proj.history[0];
+      const currentTableSig = JSON.stringify(
+        proj.tables.map(t => ({
+          n: t.name,
+          c: (t.columns || []).map(col => `${col.name}:${col.type}:${Boolean(col.pk || col.isPk)}:${Boolean(col.fk || col.isFk)}`)
+        }))
+      );
+      const latestCommitSig = latestCommit?.snapshotTables
+        ? JSON.stringify(
+            latestCommit.snapshotTables.map(t => ({
+              n: t.name,
+              c: (t.columns || []).map(col => `${col.name}:${col.type}:${Boolean(col.pk || col.isPk)}:${Boolean(col.fk || col.isFk)}`)
+            }))
+          )
+        : null;
+
+      if (currentTableSig !== latestCommitSig) {
+        const preAiBackupCommit = {
+          id: 'v-pre-ai-' + Date.now(),
+          versionName: `v1.${proj.history.length} — Pre-AI Backup`,
+          description: `Automatic baseline snapshot before applying Presto AI changes (${proj.tables.length} tables, ${proj.relationships.length} relationships).`,
+          createdAt: new Date(Date.now() - 1000).toISOString(),
+          author: state.currentUser.name || 'Developer',
+          source: 'auto-backup',
+          tablesCount: proj.tables.length,
+          relationshipsCount: proj.relationships.length,
+          snapshotTables: JSON.parse(JSON.stringify(proj.tables)),
+          snapshotRelationships: JSON.parse(JSON.stringify(proj.relationships))
+        };
+        proj.history.unshift(preAiBackupCommit);
+      }
+    }
+
+    if (wasEmptySchema) {
+      if (aiResult.schemaName && /^(untitled|new|blank|my|empty)\b/i.test((proj.name || '').trim())) {
+        proj.name = aiResult.schemaName;
+      }
+      if (aiResult.description && !proj.description) {
+        proj.description = aiResult.description;
+      }
+    }
 
     // 1. Only remove tables if the user explicitly requested deletion and AI listed them in deletedTables
     if (Array.isArray(aiResult.deletedTables) && aiResult.deletedTables.length > 0) {
@@ -5013,18 +5116,58 @@ export async function applyAiGeneratedSchema(aiResult, mode = 'new') {
     proj.updatedAt = new Date().toISOString();
     autoArrangeTables('flow');
     state.canvasFitTrigger = Date.now();
-    syncActiveProjectToFirestore();
 
     const summaryParts = [];
     if (addedTablesCount > 0) summaryParts.push(`${addedTablesCount} added`);
     if (updatedTablesCount > 0) summaryParts.push(`${updatedTablesCount} modified`);
     const summaryDetail = summaryParts.length > 0 ? ` (${summaryParts.join(', ')})` : '';
 
-    addToast(
-      mode === 'fix' ? 'Schema Updated & Fixed' : 'Schema Extended',
-      `Merged changes into '${proj.name}'${summaryDetail}. Existing tables preserved.`,
-      'success'
-    );
+    // 6. Automatically save a new version checkpoint after AI changes and layout are applied
+    const versionNumber = `v1.${proj.history.length}`;
+    const shortTitle =
+      aiResult.schemaName ||
+      (wasEmptySchema
+        ? proj.name
+        : aiResult.detectedIntent === 'optimize'
+          ? 'Schema Optimization'
+          : 'Schema Extension');
+    const commitDescription =
+      (Array.isArray(aiResult.changesSummary) && aiResult.changesSummary.length > 0
+        ? aiResult.changesSummary.slice(0, 4).join(' • ')
+        : aiResult.description) ||
+      `Approved Presto AI changes${summaryDetail}.`;
+
+    const savedVersion = {
+      id: 'v-ai-' + Date.now(),
+      versionName: `${versionNumber} — ${shortTitle}`,
+      description: commitDescription,
+      createdAt: new Date().toISOString(),
+      author: `${state.currentUser.name || 'Developer'} (via Presto AI)`,
+      source: 'presto-ai',
+      tablesCount: proj.tables.length,
+      relationshipsCount: proj.relationships.length,
+      snapshotTables: JSON.parse(JSON.stringify(proj.tables)),
+      snapshotRelationships: JSON.parse(JSON.stringify(proj.relationships))
+    };
+    proj.history.unshift(savedVersion);
+
+    syncActiveProjectToFirestore();
+
+    if (wasEmptySchema) {
+      addToast(
+        'AI Schema & Version Saved',
+        `Architected '${proj.name}' (${proj.tables.length} tables) and saved checkpoint ${versionNumber}.`,
+        'success'
+      );
+    } else {
+      addToast(
+        aiResult.detectedIntent === 'optimize' ? 'Schema Optimized & Version Saved' : 'Schema Updated & Version Saved',
+        `Applied changes to '${proj.name}'${summaryDetail} and saved checkpoint ${versionNumber}.`,
+        'success'
+      );
+    }
+
+    return { savedVersion };
   }
 }
 

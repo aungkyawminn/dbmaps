@@ -1086,11 +1086,16 @@
             </div>
           </div>
           <p class="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">{{ commit.description }}</p>
-          <div class="flex items-center justify-between pt-1 text-[10px] text-slate-400 font-mono">
-            <span>By {{ commit.author }}</span>
+          <div class="flex items-center justify-between pt-1 text-[10px] text-slate-400 font-mono tabular-nums">
+            <span class="truncate">
+              By {{ commit.author }}
+              <template v-if="typeof commit.tablesCount === 'number'">
+                &middot; {{ commit.tablesCount }} tbls &middot; {{ commit.relationshipsCount || 0 }} refs
+              </template>
+            </span>
             <button
               @click="restore(commit.id)"
-              class="text-blue-600 dark:text-blue-400 font-bold hover:underline flex items-center gap-1"
+              class="text-blue-600 dark:text-blue-400 font-bold hover:underline flex items-center gap-1 shrink-0 cursor-pointer"
             >
               <RotateCcw class="w-3 h-3" /> Restore Checkpoint
             </button>
