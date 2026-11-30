@@ -5,10 +5,10 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
 import { GoogleGenAI, Type } from '@google/genai';
-import { initializeApp } from 'firebase/app';
 import crypto from 'crypto';
+import fs from 'fs';
 import {
-  getFirestore,
+  db,
   doc,
   getDoc,
   setDoc,
@@ -19,12 +19,17 @@ import {
   query,
   where,
   orderBy,
-  limit
-} from 'firebase/firestore/lite';
-import fs from 'fs';
+  limit,
+  probeAdminFirestore,
+  verifyFirebaseToken,
+  verifyAppCheckMiddleware,
+  getSecurityRuntimeStatus,
+  getServerFirebaseConfig
+} from './serverFirebase.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+const serverFirebaseConfig = getServerFirebaseConfig();
 
 // Helper to check if Upgrade & AI Credits feature is enabled
 function getEnableUpgradeCreditsFromEnv() {
@@ -41,19 +46,44 @@ function getEnableUpgradeCreditsFromEnv() {
   return true;
 }
 
-// Initialize Firebase App for server-side persistence & token accounting
-let db = null;
-let serverFirebaseConfig = null;
-try {
-  const firebaseConfigPath = path.join(__dirname, 'firebase-applet-config.json');
-  if (fs.existsSync(firebaseConfigPath)) {
-    serverFirebaseConfig = JSON.parse(fs.readFileSync(firebaseConfigPath, 'utf8'));
-    const fbApp = initializeApp(serverFirebaseConfig, 'server-app');
-    db = getFirestore(fbApp, serverFirebaseConfig.firestoreDatabaseId);
-    console.log('Server Firebase Firestore initialized successfully.');
-  }
-} catch (e) {
-  console.warn('Server Firebase initialization warning:', e.message);
+// Default Rate Limiting Configuration (Persisted in Firestore system/config.rateLimits & cached in memory)
+const DEFAULT_RATE_LIMITS = {
+  enabled: true,
+  syncAcrossInstances: true,
+  configCacheTtlSeconds: 60,
+  windowSeconds: 60,
+  aiFreePerMin: 10,
+  aiProPerMin: 25,
+  aiIpBurstPerMin: 30,
+  billingPerMin: 10,
+  webhookPerMin: 60,
+  adminPerMin: 60,
+  authProxyPerMin: 100,
+  generalApiPerMin: 150
+};
+
+function clampInt(val, fallback, min, max) {
+  const num = Number(val);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.min(max, Math.max(min, Math.round(num)));
+}
+
+function sanitizeRateLimits(raw = {}) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  return {
+    enabled: typeof src.enabled === 'boolean' ? src.enabled : DEFAULT_RATE_LIMITS.enabled,
+    syncAcrossInstances: typeof src.syncAcrossInstances === 'boolean' ? src.syncAcrossInstances : DEFAULT_RATE_LIMITS.syncAcrossInstances,
+    configCacheTtlSeconds: clampInt(src.configCacheTtlSeconds, DEFAULT_RATE_LIMITS.configCacheTtlSeconds, 5, 600),
+    windowSeconds: clampInt(src.windowSeconds, DEFAULT_RATE_LIMITS.windowSeconds, 10, 3600),
+    aiFreePerMin: clampInt(src.aiFreePerMin, DEFAULT_RATE_LIMITS.aiFreePerMin, 1, 5000),
+    aiProPerMin: clampInt(src.aiProPerMin, DEFAULT_RATE_LIMITS.aiProPerMin, 1, 10000),
+    aiIpBurstPerMin: clampInt(src.aiIpBurstPerMin, DEFAULT_RATE_LIMITS.aiIpBurstPerMin, 1, 10000),
+    billingPerMin: clampInt(src.billingPerMin, DEFAULT_RATE_LIMITS.billingPerMin, 1, 5000),
+    webhookPerMin: clampInt(src.webhookPerMin, DEFAULT_RATE_LIMITS.webhookPerMin, 1, 10000),
+    adminPerMin: clampInt(src.adminPerMin, DEFAULT_RATE_LIMITS.adminPerMin, 1, 10000),
+    authProxyPerMin: clampInt(src.authProxyPerMin, DEFAULT_RATE_LIMITS.authProxyPerMin, 5, 20000),
+    generalApiPerMin: clampInt(src.generalApiPerMin, DEFAULT_RATE_LIMITS.generalApiPerMin, 10, 50000)
+  };
 }
 
 // Default System Tier Configurations
@@ -65,6 +95,7 @@ const DEFAULT_SYSTEM_CONFIG = {
   proMaxPromptLength: 20000,
   tallySaleInvoiceUrl: process.env.TALLYSALE_PAYMENT_URL || process.env.TALLYSALE_API_URL || 'https://api.tallysale.com',
   enableUpgradeCredits: getEnableUpgradeCreditsFromEnv(),
+  rateLimits: { ...DEFAULT_RATE_LIMITS },
   updatedAt: new Date().toISOString()
 };
 
@@ -171,35 +202,292 @@ function calculateCreditsDeducted(modelName, rawTokens) {
   return Math.max(1, Math.round(tokens * rates.creditMultiplier));
 }
 
-// Helper: Get System Config from Firestore or default
-async function getSystemConfig() {
-  const envTallyUrl = process.env.TALLYSALE_PAYMENT_URL || process.env.TALLYSALE_API_URL || 'https://api.tallysale.com';
-  const enableUpgrade = getEnableUpgradeCreditsFromEnv();
-  const envModel = process.env.GEMINI_MODEL;
-  if (!db) return { ...DEFAULT_SYSTEM_CONFIG, tallySaleInvoiceUrl: envTallyUrl, enableUpgradeCredits: enableUpgrade };
-  try {
-    const configSnap = await getDoc(doc(db, 'system', 'config'));
-    if (configSnap.exists()) {
-      const data = configSnap.data();
-      if (process.env.TALLYSALE_PAYMENT_URL || process.env.TALLYSALE_API_URL) {
-        data.tallySaleInvoiceUrl = envTallyUrl;
-      } else if (!data.tallySaleInvoiceUrl || data.tallySaleInvoiceUrl.includes('guide.tallysale.com')) {
-        data.tallySaleInvoiceUrl = 'https://api.tallysale.com';
-      }
-      return {
+// In-Memory System Config Cache (Loaded from Firestore with configurable TTL & instant invalidation on Admin Save)
+let systemConfigCache = {
+  value: { ...DEFAULT_SYSTEM_CONFIG, rateLimits: { ...DEFAULT_RATE_LIMITS } },
+  loadedAt: 0,
+  expiresAt: 0
+};
+let systemConfigInFlight = null;
+
+function setSystemConfigCache(cfg) {
+  const safeRateLimits = sanitizeRateLimits(cfg?.rateLimits);
+  const merged = {
+    ...DEFAULT_SYSTEM_CONFIG,
+    ...cfg,
+    rateLimits: safeRateLimits
+  };
+  const now = Date.now();
+  const ttlMs = (safeRateLimits.configCacheTtlSeconds || 60) * 1000;
+  systemConfigCache = {
+    value: merged,
+    loadedAt: now,
+    expiresAt: now + ttlMs
+  };
+  return merged;
+}
+
+function getCachedSystemConfigSync() {
+  if (Date.now() > systemConfigCache.expiresAt && !systemConfigInFlight) {
+    // Non-blocking background refresh so hot requests stay 0ms
+    getSystemConfig({ forceRefresh: true }).catch(() => {});
+  }
+  return systemConfigCache.value;
+}
+
+// Helper: Get System Config from In-Memory Cache or Firestore (Fail-open on transient Firestore errors)
+async function getSystemConfig({ forceRefresh = false } = {}) {
+  const now = Date.now();
+  if (!forceRefresh && systemConfigCache.loadedAt > 0 && now < systemConfigCache.expiresAt) {
+    return systemConfigCache.value;
+  }
+
+  if (systemConfigInFlight && !forceRefresh) {
+    return systemConfigInFlight;
+  }
+
+  const fetchPromise = (async () => {
+    const envTallyUrl = process.env.TALLYSALE_PAYMENT_URL || process.env.TALLYSALE_API_URL || 'https://api.tallysale.com';
+    const enableUpgrade = getEnableUpgradeCreditsFromEnv();
+    const envModel = process.env.GEMINI_MODEL;
+
+    if (!db) {
+      return setSystemConfigCache({
         ...DEFAULT_SYSTEM_CONFIG,
-        ...data,
-        aiModel: data.aiModel || envModel || DEFAULT_SYSTEM_CONFIG.aiModel,
-        enableUpgradeCredits: enableUpgrade
-      };
+        tallySaleInvoiceUrl: envTallyUrl,
+        enableUpgradeCredits: enableUpgrade,
+        rateLimits: { ...DEFAULT_RATE_LIMITS }
+      });
     }
-  } catch (e) {
-    const isOffline = e.message?.includes('offline') || e.message?.includes('Cloud Firestore API') || e.message?.includes('is disabled');
-    if (!isOffline) {
-      console.warn('Error reading system config from Firestore:', e.message);
+
+    try {
+      const configSnap = await getDoc(doc(db, 'system', 'config'));
+      if (configSnap.exists()) {
+        const data = configSnap.data();
+        if (process.env.TALLYSALE_PAYMENT_URL || process.env.TALLYSALE_API_URL) {
+          data.tallySaleInvoiceUrl = envTallyUrl;
+        } else if (!data.tallySaleInvoiceUrl || data.tallySaleInvoiceUrl.includes('guide.tallysale.com')) {
+          data.tallySaleInvoiceUrl = 'https://api.tallysale.com';
+        }
+        return setSystemConfigCache({
+          ...DEFAULT_SYSTEM_CONFIG,
+          ...data,
+          aiModel: data.aiModel || envModel || DEFAULT_SYSTEM_CONFIG.aiModel,
+          enableUpgradeCredits: enableUpgrade,
+          rateLimits: sanitizeRateLimits(data.rateLimits)
+        });
+      }
+    } catch (e) {
+      const isOffline = e.message?.includes('offline') || e.message?.includes('Cloud Firestore API') || e.message?.includes('is disabled');
+      if (!isOffline) {
+        console.warn('Error reading system config from Firestore (using cached/default config):', e.message);
+      }
+      if (systemConfigCache.loadedAt > 0) {
+        // Extend stale cache briefly to avoid hammering Firestore during an outage
+        systemConfigCache.expiresAt = Date.now() + 15000;
+        return systemConfigCache.value;
+      }
+    }
+
+    return setSystemConfigCache({
+      ...DEFAULT_SYSTEM_CONFIG,
+      tallySaleInvoiceUrl: envTallyUrl,
+      enableUpgradeCredits: enableUpgrade,
+      rateLimits: { ...DEFAULT_RATE_LIMITS }
+    });
+  })();
+
+  systemConfigInFlight = fetchPromise;
+  try {
+    return await fetchPromise;
+  } finally {
+    if (systemConfigInFlight === fetchPromise) {
+      systemConfigInFlight = null;
     }
   }
-  return { ...DEFAULT_SYSTEM_CONFIG, tallySaleInvoiceUrl: envTallyUrl, enableUpgradeCredits: enableUpgrade };
+}
+
+// ============================================================================
+// High-Performance Rate Limiter Engine
+// - 0ms synchronous in-memory hot-cache evaluation (bounded map + TTL sweep)
+// - Config persisted in Firestore system/config.rateLimits & cached in memory
+// - Optional non-blocking async Firestore sync for multi-instance Cloud Run
+// ============================================================================
+const MAX_RATE_LIMIT_BUCKETS = 10000;
+const rateLimitBuckets = new Map();
+const rateLimitFirestoreSyncInFlight = new Set();
+
+function sweepExpiredRateLimitBuckets() {
+  const now = Date.now();
+  for (const [k, entry] of rateLimitBuckets.entries()) {
+    if (entry.resetAt <= now) {
+      rateLimitBuckets.delete(k);
+    }
+  }
+  if (rateLimitBuckets.size > MAX_RATE_LIMIT_BUCKETS) {
+    const excess = rateLimitBuckets.size - MAX_RATE_LIMIT_BUCKETS;
+    let removed = 0;
+    for (const k of rateLimitBuckets.keys()) {
+      rateLimitBuckets.delete(k);
+      removed++;
+      if (removed >= excess) break;
+    }
+  }
+}
+
+const rateLimitSweepTimer = setInterval(sweepExpiredRateLimitBuckets, 60000);
+if (typeof rateLimitSweepTimer.unref === 'function') {
+  rateLimitSweepTimer.unref();
+}
+
+function getClientIp(req) {
+  // Rely on Express's trusted proxy resolution (app.set('trust proxy', 1))
+  // rather than raw left-most X-Forwarded-For, which clients can spoof.
+  return req.ip || req.socket?.remoteAddress || 'unknown';
+}
+
+function makeSafeFirestoreDocId(rawKey) {
+  return crypto.createHash('sha256').update(String(rawKey)).digest('hex').slice(0, 40);
+}
+
+// Asynchronous non-blocking multi-instance bucket convergence via Firestore rate_limits
+function syncBucketWithFirestoreAsync(bucketKey, policy, identity, windowId, resetAt) {
+  if (!db) return;
+  if (rateLimitFirestoreSyncInFlight.has(bucketKey)) return;
+  rateLimitFirestoreSyncInFlight.add(bucketKey);
+
+  const docId = `rl_${makeSafeFirestoreDocId(bucketKey)}`;
+  const docRef = doc(db, 'rate_limits', docId);
+
+  (async () => {
+    try {
+      const localEntry = rateLimitBuckets.get(bucketKey);
+      if (!localEntry) return;
+
+      const snap = await getDoc(docRef);
+      const remoteData = snap.exists() ? snap.data() : null;
+      const remoteCount = (remoteData && remoteData.windowId === windowId && typeof remoteData.count === 'number')
+        ? remoteData.count
+        : 0;
+
+      const latestLocal = rateLimitBuckets.get(bucketKey);
+      if (!latestLocal) return;
+
+      // Converge upward so multiple Cloud Run instances share peak burst counts
+      const deltaSinceSync = Math.max(0, latestLocal.count - (latestLocal.lastSyncedCount || 0));
+      const mergedCount = Math.max(latestLocal.count, remoteCount + deltaSinceSync);
+      latestLocal.count = mergedCount;
+      latestLocal.lastSyncedCount = mergedCount;
+
+      await setDoc(docRef, {
+        policy: String(policy).slice(0, 40),
+        windowId,
+        count: mergedCount,
+        expiresAt: new Date(resetAt).toISOString(),
+        updatedAt: new Date().toISOString()
+      });
+    } catch (_) {
+      // Fail-open: never impact live traffic if Firestore rate_limits sync encounters an error
+    } finally {
+      rateLimitFirestoreSyncInFlight.delete(bucketKey);
+    }
+  })();
+}
+
+function evaluateRateLimit({ policy, identity, limit, windowSeconds, syncToFirestore = false, res = null }) {
+  const safeLimit = Math.max(1, Number(limit) || 60);
+  const safeWindowSec = Math.max(10, Number(windowSeconds) || 60);
+  const windowMs = safeWindowSec * 1000;
+  const now = Date.now();
+  const windowId = Math.floor(now / windowMs);
+  const resetAt = (windowId + 1) * windowMs;
+  const retryAfterSeconds = Math.max(1, Math.ceil((resetAt - now) / 1000));
+  const bucketKey = `${policy}:${identity}:${windowId}`;
+
+  if (rateLimitBuckets.size >= MAX_RATE_LIMIT_BUCKETS && !rateLimitBuckets.has(bucketKey)) {
+    sweepExpiredRateLimitBuckets();
+  }
+
+  let entry = rateLimitBuckets.get(bucketKey);
+  if (!entry || entry.resetAt <= now) {
+    entry = { count: 0, lastSyncedCount: 0, resetAt };
+    rateLimitBuckets.set(bucketKey, entry);
+  }
+
+  entry.count += 1;
+
+  if (syncToFirestore) {
+    syncBucketWithFirestoreAsync(bucketKey, policy, identity, windowId, resetAt);
+  }
+
+  const remaining = Math.max(0, safeLimit - entry.count);
+  const allowed = entry.count <= safeLimit;
+
+  if (res) {
+    res.setHeader('RateLimit-Limit', String(safeLimit));
+    res.setHeader('RateLimit-Remaining', String(remaining));
+    res.setHeader('RateLimit-Reset', String(retryAfterSeconds));
+    if (!allowed) {
+      res.setHeader('Retry-After', String(retryAfterSeconds));
+    }
+  }
+
+  return {
+    allowed,
+    count: entry.count,
+    limit: safeLimit,
+    remaining,
+    windowSeconds: safeWindowSec,
+    retryAfterSeconds
+  };
+}
+
+function createRateLimitMiddleware({
+  policy,
+  limitSelector,
+  keyGenerator,
+  syncHighCost = false,
+  customMessage = null
+}) {
+  return (req, res, next) => {
+    try {
+      const cfg = getCachedSystemConfigSync();
+      const rl = cfg?.rateLimits || DEFAULT_RATE_LIMITS;
+      if (!rl.enabled) {
+        return next();
+      }
+
+      const limit = typeof limitSelector === 'function' ? limitSelector(rl, req) : rl.generalApiPerMin;
+      const identity = typeof keyGenerator === 'function' ? keyGenerator(req) : getClientIp(req);
+      const shouldSync = Boolean(syncHighCost && rl.syncAcrossInstances);
+
+      const result = evaluateRateLimit({
+        policy,
+        identity,
+        limit,
+        windowSeconds: rl.windowSeconds || 60,
+        syncToFirestore: shouldSync,
+        res
+      });
+
+      if (!result.allowed) {
+        return res.status(429).json({
+          error: customMessage
+            ? customMessage(result.retryAfterSeconds)
+            : `Too many requests. Please wait ${result.retryAfterSeconds}s before trying again.`,
+          code: 'RATE_LIMIT_EXCEEDED',
+          policy,
+          retryAfterSeconds: result.retryAfterSeconds,
+          limit: result.limit,
+          windowSeconds: result.windowSeconds
+        });
+      }
+      next();
+    } catch (_) {
+      // Fail-open safety: never block traffic due to an unexpected limiter runtime exception
+      next();
+    }
+  };
 }
 
 // Helper: Get or Initialize User Profile with Tier & Credit Balance
@@ -311,25 +599,83 @@ async function getUserProfile(userId, email = '', displayName = '') {
 
 async function startServer() {
   const app = express();
-  const PORT = 3000;
+  const PORT = Number(process.env.PORT) || 3000;
+
+  // Trust first reverse-proxy hop (Google Cloud Run / Nginx) so req.ip & X-Forwarded-For resolve real client IPs
+  app.set('trust proxy', 1);
+
+  // Probe Firebase Admin SDK IAM connectivity at boot (non-blocking), then warm system config cache
+  probeAdminFirestore()
+    .then(() => getSystemConfig({ forceRefresh: true }))
+    .catch(() => {});
 
   app.use(express.json({ limit: '1mb' }));
 
+  // Tiered Express Rate Limiters (Config dynamically loaded from Firestore & cached in memory)
+  const generalApiLimiter = createRateLimitMiddleware({
+    policy: 'general_api',
+    limitSelector: (rl) => rl.generalApiPerMin,
+    keyGenerator: (req) => getClientIp(req),
+    syncHighCost: false
+  });
+
+  const authProxyLimiter = createRateLimitMiddleware({
+    policy: 'auth_proxy',
+    limitSelector: (rl) => rl.authProxyPerMin,
+    keyGenerator: (req) => getClientIp(req),
+    syncHighCost: false
+  });
+
+  const aiIpLimiter = createRateLimitMiddleware({
+    policy: 'ai_ip',
+    limitSelector: (rl) => rl.aiIpBurstPerMin,
+    keyGenerator: (req) => getClientIp(req),
+    syncHighCost: true,
+    customMessage: (sec) => `AI burst limit reached for this network. Please wait ${sec}s before sending another prompt.`
+  });
+
+  const billingLimiter = createRateLimitMiddleware({
+    policy: 'billing',
+    limitSelector: (rl) => rl.billingPerMin,
+    keyGenerator: (req) => (req.user?.uid ? `uid:${req.user.uid}` : `ip:${getClientIp(req)}`),
+    syncHighCost: true,
+    customMessage: (sec) => `Too many billing requests. Please wait ${sec}s before retrying.`
+  });
+
+  const webhookLimiter = createRateLimitMiddleware({
+    policy: 'webhook',
+    limitSelector: (rl) => rl.webhookPerMin,
+    keyGenerator: (req) => getClientIp(req),
+    syncHighCost: false
+  });
+
+  const adminLimiter = createRateLimitMiddleware({
+    policy: 'admin',
+    limitSelector: (rl) => rl.adminPerMin,
+    keyGenerator: (req) => (req.user?.uid ? `uid:${req.user.uid}` : `ip:${getClientIp(req)}`),
+    syncHighCost: false
+  });
+
   // Health Endpoint
-  app.get('/api/health', (req, res) => {
+  app.get('/api/health', generalApiLimiter, (req, res) => {
+    const cfg = getCachedSystemConfigSync();
+    const sec = getSecurityRuntimeStatus();
     res.json({
       status: 'ok',
       hasGeminiKey: !!process.env.GEMINI_API_KEY,
       hasTallySaleKey: !!process.env.TALLYSALE_API_KEY,
       hasTallySaleSecret: !!process.env.TALLYSALE_API_SECRET,
-      firestoreConnected: !!db
+      firestoreConnected: !!db,
+      firestoreDriver: sec.firestoreDriver,
+      tokenVerifier: sec.tokenVerifier,
+      rateLimitingEnabled: Boolean(cfg?.rateLimits?.enabled)
     });
   });
 
   // Reverse Proxy for Firebase Auth Helper (/__/auth/* and /__/firebase/*)
   // Allows custom domains (e.g. dbmaps.app) to serve Firebase login directly,
   // bypassing ISP blocks on *.firebaseapp.com in restricted regions like Myanmar.
-  app.use('/__', async (req, res) => {
+  app.use('/__', authProxyLimiter, async (req, res) => {
     try {
       const firebaseAuthDomain = serverFirebaseConfig?.authDomain || 'dbmaps-13772.firebaseapp.com';
       const targetUrl = `https://${firebaseAuthDomain}${req.originalUrl}`;
@@ -377,57 +723,6 @@ async function startServer() {
     }
   });
 
-  // Token cache to avoid repetitive network roundtrips (5 min TTL)
-  const tokenCache = new Map();
-
-  // Helper to verify Firebase ID Token using Google Identity Toolkit
-  async function verifyFirebaseToken(idToken) {
-    if (!idToken || typeof idToken !== 'string') return null;
-    const cleanToken = idToken.trim();
-    if (!cleanToken) return null;
-
-    const cached = tokenCache.get(cleanToken);
-    if (cached && cached.exp > Date.now()) {
-      return cached.user;
-    }
-
-    const apiKey = serverFirebaseConfig?.apiKey || process.env.FIREBASE_API_KEY;
-    if (!apiKey) {
-      console.warn('[Auth] No Firebase API Key available for token verification');
-      return null;
-    }
-
-    try {
-      const response = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${apiKey}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ idToken: cleanToken })
-      });
-      const data = await response.json();
-      if (response.ok && data.users && data.users.length > 0) {
-        const u = data.users[0];
-        const verifiedUser = {
-          uid: u.localId,
-          email: (u.email || '').toLowerCase().trim(),
-          emailVerified: Boolean(u.emailVerified),
-          displayName: u.displayName || ''
-        };
-        tokenCache.set(cleanToken, { user: verifiedUser, exp: Date.now() + 5 * 60 * 1000 });
-        if (tokenCache.size > 1000) {
-          const now = Date.now();
-          for (const [k, v] of tokenCache.entries()) {
-            if (v.exp <= now) tokenCache.delete(k);
-          }
-        }
-        return verifiedUser;
-      }
-      return null;
-    } catch (err) {
-      console.error('[Auth] Token verification network error:', err.message);
-      return null;
-    }
-  }
-
   // Check if user is an authorized administrator
   const ROOT_ADMIN_EMAILS = [
     'aungkyawminn.aya@gmail.com',
@@ -435,9 +730,10 @@ async function startServer() {
   ].filter(Boolean);
 
   async function checkIsAdmin(user) {
-    if (!user || !user.email) return false;
-    const email = user.email.toLowerCase().trim();
-    if (ROOT_ADMIN_EMAILS.includes(email)) return true;
+    if (!user) return false;
+    if (user.adminClaim === true) return true;
+    const email = (user.email || '').toLowerCase().trim();
+    if (email && ROOT_ADMIN_EMAILS.includes(email)) return true;
 
     if (db && user.uid) {
       try {
@@ -499,12 +795,13 @@ async function startServer() {
   // Webhook Logs in-memory store for admin audit/debugging
   const webhookLogsList = [];
 
-  function getTallyConfig(overrides = {}) {
-    const appKey = overrides.app_key || process.env.TALLYSALE_APP_KEY || process.env.TALLYSALE_API_KEY || '';
-    const appSecret = overrides.app_secret || process.env.TALLYSALE_APP_SECRET || process.env.TALLYSALE_API_SECRET || '';
-    let apiBaseUrl = overrides.api_base_url || process.env.TALLYSALE_API_BASE_URL || process.env.TALLYSALE_API_URL || process.env.TALLYSALE_PAYMENT_URL || 'https://api.tallysale.com';
+  function getTallyConfig() {
+    // Always read payment gateway credentials exclusively from server environment variables (never untrusted request bodies)
+    const appKey = process.env.TALLYSALE_APP_KEY || process.env.TALLYSALE_API_KEY || '';
+    const appSecret = process.env.TALLYSALE_APP_SECRET || process.env.TALLYSALE_API_SECRET || '';
+    let apiBaseUrl = process.env.TALLYSALE_API_BASE_URL || process.env.TALLYSALE_API_URL || process.env.TALLYSALE_PAYMENT_URL || 'https://api.tallysale.com';
     apiBaseUrl = apiBaseUrl.replace(/\/+$/, '');
-    const portalBaseUrl = (overrides.portal_base_url || process.env.TALLYSALE_PORTAL_URL || 'https://tallysale.com').replace(/\/+$/, '');
+    const portalBaseUrl = (process.env.TALLYSALE_PORTAL_URL || 'https://tallysale.com').replace(/\/+$/, '');
     return { appKey, appSecret, apiBaseUrl, portalBaseUrl };
   }
 
@@ -515,28 +812,30 @@ async function startServer() {
         customer_name,
         customer_email,
         customer_phone,
-        userId = 'guest',
-        userEmail = '',
         userName = '',
         items,
         currency = 'MMK',
         plan = 'pro',
         notes = '',
-        metadata = {},
-        _config = {}
+        metadata = {}
       } = req.body || {};
 
-      const { appKey, appSecret, apiBaseUrl } = getTallyConfig(_config);
+      // Strictly bind identity to verified Firebase Bearer token
+      const userId = req.user.uid;
+      const userEmail = req.user.email || customer_email || '';
+      const resolvedName = customer_name || req.user.displayName || userName || (userEmail ? userEmail.split('@')[0] : 'dbmaps Developer');
+
+      const { appKey, appSecret, apiBaseUrl } = getTallyConfig();
       const appUrl = (process.env.APP_URL || `${req.protocol}://${req.get('host')}`).replace(/\/+$/, '');
       const priceAmount = currency === 'USD' ? (plan === 'pro' ? 29 : 10) : (plan === 'pro' ? 15000 : 5000);
       const orderRef = 'DBMAPS-' + (plan.toUpperCase()) + '-' + Date.now();
 
       const invoicePayload = {
-        customer_name: customer_name || userName || (userEmail ? userEmail.split('@')[0] : 'dbmaps Developer'),
-        customer_email: customer_email || userEmail || 'developer@dbmaps.io',
+        customer_name: resolvedName,
+        customer_email: userEmail || 'developer@dbmaps.io',
         customer_phone: customer_phone || null,
         external_reference_id: orderRef,
-        external_customer_id: userId || null,
+        external_customer_id: userId,
         currency: currency || 'MMK',
         invoice_date: new Date().toISOString().split('T')[0],
         items: items && items.length > 0 ? items : [
@@ -676,26 +975,35 @@ async function startServer() {
     }
   };
 
-  app.post('/api/tallysale/create-invoice', handleCreateInvoiceRoute);
+  app.post('/api/tallysale/create-invoice', verifyAppCheckMiddleware, requireAuth, billingLimiter, handleCreateInvoiceRoute);
   app.post('/api.php', (req, res, next) => {
-    if (req.query.action === 'create-invoice') return handleCreateInvoiceRoute(req, res);
-    if (req.query.action === 'merchant-sso-url') return handleMerchantSsoRoute(req, res);
-    if (req.query.action === 'verify-payment') return handleVerifyPaymentRoute(req, res);
-    if (req.query.action === 'webhook') return handleWebhookRoute(req, res);
-    if (req.query.action === 'webhook-logs') return handleWebhookLogsRoute(req, res);
+    if (req.query.action === 'create-invoice') {
+      return verifyAppCheckMiddleware(req, res, () => requireAuth(req, res, () => billingLimiter(req, res, () => handleCreateInvoiceRoute(req, res))));
+    }
+    if (req.query.action === 'merchant-sso-url') {
+      return verifyAppCheckMiddleware(req, res, () => requireAuth(req, res, () => billingLimiter(req, res, () => handleMerchantSsoRoute(req, res))));
+    }
+    if (req.query.action === 'verify-payment') {
+      return verifyAppCheckMiddleware(req, res, () => requireAuth(req, res, () => billingLimiter(req, res, () => handleVerifyPaymentRoute(req, res))));
+    }
+    if (req.query.action === 'webhook') {
+      return webhookLimiter(req, res, () => handleWebhookRoute(req, res));
+    }
+    if (req.query.action === 'webhook-logs') {
+      return requireAdmin(req, res, () => adminLimiter(req, res, () => handleWebhookLogsRoute(req, res)));
+    }
     next();
   });
 
   // Merchant SSO URL: Generates SSO URL with HMAC signature for Customer Portal
   const handleMerchantSsoRoute = async (req, res) => {
     try {
-      const { email, _config = {}, portal_base_url } = req.body || {};
+      const email = req.user?.email || (req.body && req.body.email) || '';
       if (!email) {
         return res.status(400).json({ error: 'Email is required' });
       }
 
-      const { appKey, appSecret, portalBaseUrl: defaultPortalUrl } = getTallyConfig(_config);
-      const targetPortalUrl = (portal_base_url || defaultPortalUrl).replace(/\/+$/, '');
+      const { appKey, appSecret, portalBaseUrl: targetPortalUrl } = getTallyConfig();
 
       const timestamp = Math.floor(Date.now() / 1000).toString();
       const signature = crypto.createHmac('sha256', appSecret).update(timestamp + '.' + email).digest('hex');
@@ -709,7 +1017,7 @@ async function startServer() {
     }
   };
 
-  app.post('/api/tallysale/merchant-sso-url', handleMerchantSsoRoute);
+  app.post('/api/tallysale/merchant-sso-url', verifyAppCheckMiddleware, requireAuth, billingLimiter, handleMerchantSsoRoute);
 
   // Payment Status Verification & PGW AYA Verification Forwarding
   const handleVerifyPaymentRoute = async (req, res) => {
@@ -719,19 +1027,20 @@ async function startServer() {
         checkSum,
         merchOrderId,
         requestId,
-        invoiceRef,
-        invoiceId,
-        userId = 'guest',
-        _config = {}
+        invoiceRef
       } = req.body || {};
 
-      const { apiBaseUrl } = getTallyConfig(_config);
+      // Strictly bind identity to verified authenticated user
+      const userId = req.user.uid;
+
+      const { apiBaseUrl } = getTallyConfig();
       const sysConfig = await getSystemConfig();
 
       // 1. Forward AYA PGW payment callback to customer-backend verification endpoint
       if (payload && checkSum && merchOrderId) {
         console.log('[TallySale Verify] Forwarding AYA PGW callback to backend:', `${apiBaseUrl}/payments/verify/apg`);
         let pgwVerifyResult = null;
+        let upstreamOk = false;
         try {
           const verifyRes = await fetch(`${apiBaseUrl}/payments/verify/apg`, {
             method: 'POST',
@@ -741,13 +1050,40 @@ async function startServer() {
             },
             body: JSON.stringify({ payload, checkSum, merchOrderId })
           });
+          upstreamOk = verifyRes.ok;
           const verifyText = await verifyRes.text();
           try { pgwVerifyResult = JSON.parse(verifyText); } catch (e) { pgwVerifyResult = { message: verifyText }; }
         } catch (fetchErr) {
           console.warn('[TallySale Verify] PGW forwarding error:', fetchErr.message);
+          return res.status(502).json({
+            success: false,
+            paid: false,
+            error: 'Could not reach payment verification gateway. Please retry shortly.'
+          });
         }
 
-        // Activate Pro Tier for user in Firestore
+        const resultStatus = String(pgwVerifyResult?.status || pgwVerifyResult?.data?.status || '').toUpperCase();
+        const explicitlyFailed =
+          pgwVerifyResult?.success === false ||
+          pgwVerifyResult?.verified === false ||
+          pgwVerifyResult?.paid === false ||
+          ['FAILED', 'REJECTED', 'CANCELLED', 'CANCELED', 'EXPIRED', 'ERROR'].includes(resultStatus);
+
+        if (!upstreamOk || explicitlyFailed) {
+          console.warn('[TallySale Verify] Upstream PGW verification rejected callback:', {
+            upstreamOk,
+            resultStatus,
+            merchOrderId
+          });
+          return res.status(400).json({
+            success: false,
+            paid: false,
+            error: pgwVerifyResult?.error || pgwVerifyResult?.message || 'Payment verification failed or was declined by the gateway.',
+            details: pgwVerifyResult
+          });
+        }
+
+        // Activate Pro Tier for verified user in Firestore only after positive upstream confirmation
         if (db && userId) {
           await setDoc(doc(db, 'users', userId), {
             uid: userId,
@@ -819,7 +1155,7 @@ async function startServer() {
     }
   };
 
-  app.post('/api/tallysale/verify-payment', handleVerifyPaymentRoute);
+  app.post('/api/tallysale/verify-payment', verifyAppCheckMiddleware, requireAuth, billingLimiter, handleVerifyPaymentRoute);
 
   // Webhook Receiver (Strict HMAC-SHA256 verified)
   const handleWebhookRoute = async (req, res) => {
@@ -926,7 +1262,7 @@ async function startServer() {
     }
   };
 
-  app.all(['/api/tallysale/webhook', '/api/tallysale/callback', '/api/tallysale/return'], handleWebhookRoute);
+  app.all(['/api/tallysale/webhook', '/api/tallysale/callback', '/api/tallysale/return'], webhookLimiter, handleWebhookRoute);
 
   // Webhook Logs Viewer (Restricted to Administrators)
   const handleWebhookLogsRoute = (req, res) => {
@@ -937,35 +1273,37 @@ async function startServer() {
     res.json({ logs: webhookLogsList, count: webhookLogsList.length });
   };
 
-  app.get('/api/tallysale/webhook-logs', requireAdmin, handleWebhookLogsRoute);
+  app.get('/api/tallysale/webhook-logs', requireAdmin, adminLimiter, handleWebhookLogsRoute);
 
-  // Fetch or Sync User Profile with Tier & Credits (Uses verified user if logged in)
-  app.get('/api/user-profile', optionalAuth, async (req, res) => {
+  // Fetch or Sync User Profile with Tier & Credits (Strictly binds non-guest lookups to verified JWT identity)
+  app.get('/api/user-profile', generalApiLimiter, optionalAuth, async (req, res) => {
     try {
-      let { userId = 'guest', email = '', displayName = '' } = req.query;
-      if (req.user) {
-        userId = req.user.uid;
-        email = req.user.email;
-        displayName = req.user.displayName || displayName;
-      }
+      const userId = req.user?.uid ? req.user.uid : 'guest';
+      const email = req.user?.email || '';
+      const displayName = req.user?.displayName || (userId === 'guest' ? 'Guest Developer' : '');
+
       const profile = await getUserProfile(userId, email, displayName);
-      const sysConfig = await getSystemConfig();
-      res.json({ success: true, profile, sysConfig });
+      const rawSysConfig = await getSystemConfig();
+      const isAdminCaller = req.user ? await checkIsAdmin(req.user) : false;
+      const { rateLimits: _omitRateLimits, ...publicSysConfig } = rawSysConfig;
+
+      res.json({
+        success: true,
+        profile,
+        sysConfig: isAdminCaller ? rawSysConfig : publicSysConfig
+      });
     } catch (err) {
       res.status(500).json({ error: err.message });
     }
   });
 
-  // Mark First-Time Onboarding Tour as Completed for User Profile
-  app.post('/api/user-profile/complete-tour', optionalAuth, async (req, res) => {
+  // Mark First-Time Onboarding Tour as Completed for User Profile (Requires verified JWT for Firestore writes)
+  app.post('/api/user-profile/complete-tour', generalApiLimiter, optionalAuth, async (req, res) => {
     try {
-      let { userId } = req.body || {};
-      if (req.user && req.user.uid) {
-        userId = req.user.uid;
+      if (!req.user || !req.user.uid) {
+        return res.json({ success: true, message: 'Guest tour completed locally', hasCompletedTour: true });
       }
-      if (!userId || userId === 'guest') {
-        return res.json({ success: true, message: 'Guest tour completed locally' });
-      }
+      const userId = req.user.uid;
 
       if (db) {
         const userRef = doc(db, 'users', userId);
@@ -983,8 +1321,8 @@ async function startServer() {
     }
   });
 
-  // AI Schema Generation Endpoint with Token Metering & Tier Limits
-  app.post('/api/generate-schema', optionalAuth, async (req, res) => {
+  // AI Schema Generation Endpoint with Strict Auth, Monitor-First App Check, Tiered Rate Limiting & Token Metering
+  app.post('/api/generate-schema', verifyAppCheckMiddleware, requireAuth, aiIpLimiter, async (req, res) => {
     try {
       const apiKey = process.env.GEMINI_API_KEY;
       if (!apiKey) {
@@ -1001,23 +1339,13 @@ async function startServer() {
         existingTables = [],
         existingRelationships = [],
         conversationHistory = [],
-        userId = 'guest',
-        userEmail = '',
         userName = ''
       } = req.body;
 
-      // Bind identity strictly to authenticated token credentials if signed in
-      const effectiveUserId = req.user ? req.user.uid : (userId || 'guest');
-      const effectiveEmail = req.user ? req.user.email : (userEmail || '');
-      const effectiveName = req.user ? (req.user.displayName || userName || '') : (userName || '');
-
-      // Guard: Presto AI is available exclusively for signed-in users to onboard on the platform
-      if (!req.user && (!userId || userId === 'guest')) {
-        return res.status(401).json({
-          error: 'Sign in required: Presto AI Schema Assistant is available for registered users. Please sign in with Google to claim 50,000 free monthly AI credits.',
-          requiresAuth: true
-        });
-      }
+      // Bind identity strictly to verified Firebase Bearer token credentials
+      const effectiveUserId = req.user.uid;
+      const effectiveEmail = req.user.email;
+      const effectiveName = req.user.displayName || userName || '';
 
       if (!prompt || typeof prompt !== 'string' || !prompt.trim()) {
         return res.status(400).json({ error: 'Please provide a prompt describing your database requirements.' });
@@ -1025,6 +1353,33 @@ async function startServer() {
 
       const sysConfig = await getSystemConfig();
       const userProfile = await getUserProfile(effectiveUserId, effectiveEmail, effectiveName);
+
+      // Tier-Aware Per-User AI Rate Limit (Loaded from Firestore & cached in memory)
+      const rl = sysConfig.rateLimits || DEFAULT_RATE_LIMITS;
+      if (rl.enabled) {
+        const isElevated = userProfile.tier === 'pro' || userProfile.role === 'admin';
+        const userAiLimit = isElevated ? rl.aiProPerMin : rl.aiFreePerMin;
+        const rlResult = evaluateRateLimit({
+          policy: 'ai_user',
+          identity: `uid:${effectiveUserId}`,
+          limit: userAiLimit,
+          windowSeconds: rl.windowSeconds || 60,
+          syncToFirestore: Boolean(rl.syncAcrossInstances),
+          res
+        });
+
+        if (!rlResult.allowed) {
+          return res.status(429).json({
+            error: `Presto AI rate limit reached (${rlResult.limit} requests per ${rlResult.windowSeconds}s for ${(userProfile.tier || 'free').toUpperCase()} tier). Please wait ${rlResult.retryAfterSeconds}s before sending another prompt.`,
+            code: 'RATE_LIMIT_EXCEEDED',
+            policy: 'ai_user',
+            retryAfterSeconds: rlResult.retryAfterSeconds,
+            limit: rlResult.limit,
+            windowSeconds: rlResult.windowSeconds,
+            tier: userProfile.tier
+          });
+        }
+      }
 
       // 1. Validate Prompt Length against User Tier Max Prompt Limit
       const maxPromptLength = userProfile.maxPromptLength || (userProfile.tier === 'pro' ? sysConfig.proMaxPromptLength : sysConfig.freeMaxPromptLength);
@@ -1322,7 +1677,7 @@ SCHEMA DESIGN GUIDELINES:
   });
 
   // Submit Payment Request (TallySale Invoice Proof) - Authenticated users only
-  app.post('/api/payment-request', requireAuth, async (req, res) => {
+  app.post('/api/payment-request', verifyAppCheckMiddleware, requireAuth, billingLimiter, async (req, res) => {
     try {
       const { invoiceRef, requestedTier = 'pro', notes = '' } = req.body;
       if (!invoiceRef || typeof invoiceRef !== 'string' || !invoiceRef.trim()) {
@@ -1353,7 +1708,7 @@ SCHEMA DESIGN GUIDELINES:
   });
 
   // Get User's Payment Requests - Authenticated users only (users can see own, admin can query any)
-  app.get('/api/payment-requests', requireAuth, async (req, res) => {
+  app.get('/api/payment-requests', requireAuth, billingLimiter, async (req, res) => {
     try {
       if (!db) return res.json({ success: true, requests: [] });
 
@@ -1376,7 +1731,7 @@ SCHEMA DESIGN GUIDELINES:
   });
 
   // Admin: Get All Users & Usage (Restricted to Administrators)
-  app.get('/api/admin/users', requireAdmin, async (req, res) => {
+  app.get('/api/admin/users', requireAdmin, adminLimiter, async (req, res) => {
     try {
       if (!db) return res.json({ success: true, users: [] });
 
@@ -1392,7 +1747,7 @@ SCHEMA DESIGN GUIDELINES:
   });
 
   // Admin: Update User Tier or Top Up Credits (Restricted to Administrators)
-  app.post('/api/admin/update-user', requireAdmin, async (req, res) => {
+  app.post('/api/admin/update-user', requireAdmin, adminLimiter, async (req, res) => {
     try {
       const { targetUserId, newTier, addBonusCredits = 0, exactCredits, role } = req.body;
       if (!db || !targetUserId) {
@@ -1441,7 +1796,7 @@ SCHEMA DESIGN GUIDELINES:
   });
 
   // Admin: Create / Provision User Account (Restricted to Administrators)
-  app.post('/api/admin/create-user', requireAdmin, async (req, res) => {
+  app.post('/api/admin/create-user', requireAdmin, adminLimiter, async (req, res) => {
     try {
       const { email, displayName, tier = 'free', role = 'user', initialCredits } = req.body;
       if (!email || typeof email !== 'string' || !email.includes('@')) {
@@ -1493,7 +1848,7 @@ SCHEMA DESIGN GUIDELINES:
   });
 
   // Admin: Delete User Account (Restricted to Administrators)
-  app.post('/api/admin/delete-user', requireAdmin, async (req, res) => {
+  app.post('/api/admin/delete-user', requireAdmin, adminLimiter, async (req, res) => {
     try {
       const { targetUserId } = req.body;
       if (!targetUserId) {
@@ -1510,7 +1865,7 @@ SCHEMA DESIGN GUIDELINES:
   });
 
   // Admin: Get All Payment Requests & Usage Logs (Restricted to Administrators)
-  app.get('/api/admin/payment-requests', requireAdmin, async (req, res) => {
+  app.get('/api/admin/payment-requests', requireAdmin, adminLimiter, async (req, res) => {
     try {
       if (!db) return res.json({ success: true, requests: [], logs: [], metricsSummary: null });
 
@@ -1565,7 +1920,7 @@ SCHEMA DESIGN GUIDELINES:
   });
 
   // Admin: Approve Payment & Grant Pro Tier (Restricted to Administrators)
-  app.post('/api/admin/approve-payment', requireAdmin, async (req, res) => {
+  app.post('/api/admin/approve-payment', requireAdmin, adminLimiter, async (req, res) => {
     try {
       const { requestId, status = 'APPROVED' } = req.body;
       if (!db || !requestId) {
@@ -1605,13 +1960,33 @@ SCHEMA DESIGN GUIDELINES:
     }
   });
 
-  // Public / User: Get System Configurations
-  app.get('/api/system-config', async (req, res) => {
+  // Public / User: Get System Configurations (Served from fast in-memory cache backed by Firestore)
+  // Rate-limit policy details & live bucket telemetry are scoped to authenticated admins only.
+  app.get('/api/system-config', generalApiLimiter, optionalAuth, async (req, res) => {
     try {
       const config = await getSystemConfig();
+      const isAdminCaller = req.user ? await checkIsAdmin(req.user) : false;
+
+      if (isAdminCaller) {
+        return res.json({
+          success: true,
+          config,
+          modelRates: MODEL_RATES,
+          currentModelMetrics: getModelMetrics(config.aiModel),
+          rateLimitCache: {
+            activeBuckets: rateLimitBuckets.size,
+            maxBuckets: MAX_RATE_LIMIT_BUCKETS,
+            configCachedAt: systemConfigCache.loadedAt ? new Date(systemConfigCache.loadedAt).toISOString() : null,
+            ttlSeconds: config.rateLimits?.configCacheTtlSeconds || DEFAULT_RATE_LIMITS.configCacheTtlSeconds
+          },
+          securityStatus: getSecurityRuntimeStatus()
+        });
+      }
+
+      const { rateLimits: _omitRateLimits, ...publicConfig } = config;
       res.json({
         success: true,
-        config,
+        config: publicConfig,
         modelRates: MODEL_RATES,
         currentModelMetrics: getModelMetrics(config.aiModel)
       });
@@ -1620,8 +1995,8 @@ SCHEMA DESIGN GUIDELINES:
     }
   });
 
-  // Admin: Get/Update System Configurations (Restricted to Administrators)
-  app.post('/api/admin/system-config', requireAdmin, async (req, res) => {
+  // Admin: Get/Update System & Rate-Limit Configurations (Persists to Firestore & updates in-memory cache immediately)
+  app.post('/api/admin/system-config', requireAdmin, adminLimiter, async (req, res) => {
     try {
       const {
         aiModel,
@@ -1630,6 +2005,7 @@ SCHEMA DESIGN GUIDELINES:
         freeMaxPromptLength,
         proMaxPromptLength,
         tallySaleInvoiceUrl,
+        rateLimits,
         applyToExistingFreeUsers
       } = req.body;
 
@@ -1638,23 +2014,30 @@ SCHEMA DESIGN GUIDELINES:
         return !isNaN(num) && num >= 0 ? Math.round(num) : fallback;
       };
 
+      const existingConfig = await getSystemConfig();
       const validAiModel = (aiModel && typeof aiModel === 'string' && aiModel.trim())
         ? aiModel.trim()
-        : (process.env.GEMINI_MODEL || DEFAULT_SYSTEM_CONFIG.aiModel);
+        : (existingConfig.aiModel || process.env.GEMINI_MODEL || DEFAULT_SYSTEM_CONFIG.aiModel);
+
+      // Backward-compatible merge: if rateLimits omitted by an older client, preserve current settings
+      const sanitizedRateLimits = rateLimits && typeof rateLimits === 'object'
+        ? sanitizeRateLimits({ ...(existingConfig.rateLimits || DEFAULT_RATE_LIMITS), ...rateLimits })
+        : sanitizeRateLimits(existingConfig.rateLimits || DEFAULT_RATE_LIMITS);
 
       const updatedConfig = {
         aiModel: validAiModel,
-        freeTierMonthlyCredits: parseNumber(freeTierMonthlyCredits, DEFAULT_SYSTEM_CONFIG.freeTierMonthlyCredits),
-        proTierMonthlyCredits: parseNumber(proTierMonthlyCredits, DEFAULT_SYSTEM_CONFIG.proTierMonthlyCredits),
-        freeMaxPromptLength: parseNumber(freeMaxPromptLength, DEFAULT_SYSTEM_CONFIG.freeMaxPromptLength),
-        proMaxPromptLength: parseNumber(proMaxPromptLength, DEFAULT_SYSTEM_CONFIG.proMaxPromptLength),
-        tallySaleInvoiceUrl: tallySaleInvoiceUrl || DEFAULT_SYSTEM_CONFIG.tallySaleInvoiceUrl,
+        freeTierMonthlyCredits: parseNumber(freeTierMonthlyCredits, existingConfig.freeTierMonthlyCredits ?? DEFAULT_SYSTEM_CONFIG.freeTierMonthlyCredits),
+        proTierMonthlyCredits: parseNumber(proTierMonthlyCredits, existingConfig.proTierMonthlyCredits ?? DEFAULT_SYSTEM_CONFIG.proTierMonthlyCredits),
+        freeMaxPromptLength: parseNumber(freeMaxPromptLength, existingConfig.freeMaxPromptLength ?? DEFAULT_SYSTEM_CONFIG.freeMaxPromptLength),
+        proMaxPromptLength: parseNumber(proMaxPromptLength, existingConfig.proMaxPromptLength ?? DEFAULT_SYSTEM_CONFIG.proMaxPromptLength),
+        tallySaleInvoiceUrl: tallySaleInvoiceUrl || existingConfig.tallySaleInvoiceUrl || DEFAULT_SYSTEM_CONFIG.tallySaleInvoiceUrl,
+        rateLimits: sanitizedRateLimits,
         updatedAt: new Date().toISOString()
       };
 
       let updatedUsersCount = 0;
       if (db) {
-        await setDoc(doc(db, 'system', 'config'), updatedConfig);
+        await setDoc(doc(db, 'system', 'config'), updatedConfig, { merge: true });
 
         if (applyToExistingFreeUsers) {
           const usersSnap = await getDocs(collection(db, 'users'));
@@ -1678,7 +2061,24 @@ SCHEMA DESIGN GUIDELINES:
         }
       }
 
-      res.json({ success: true, config: updatedConfig, updatedUsersCount });
+      // Immediately refresh in-memory config cache so new rate limits apply with zero restart
+      const cachedConfig = setSystemConfigCache({
+        ...updatedConfig,
+        enableUpgradeCredits: getEnableUpgradeCreditsFromEnv()
+      });
+
+      res.json({
+        success: true,
+        config: cachedConfig,
+        updatedUsersCount,
+        rateLimitCache: {
+          activeBuckets: rateLimitBuckets.size,
+          maxBuckets: MAX_RATE_LIMIT_BUCKETS,
+          configCachedAt: new Date(systemConfigCache.loadedAt).toISOString(),
+          ttlSeconds: cachedConfig.rateLimits.configCacheTtlSeconds
+        },
+        securityStatus: getSecurityRuntimeStatus()
+      });
     } catch (err) {
       res.status(500).json({ error: err.message });
     }

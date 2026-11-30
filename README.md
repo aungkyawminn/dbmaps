@@ -20,8 +20,8 @@
 - 🧭 **Interactive Guided Tour**: Built-in visual walkthrough highlighting essential studio tools, canvas gestures, and code editor shortcuts.
 - 📚 **Learn DBML Interactive Guide (`/learn-dbml`)**: Built-in syntax cheatsheet, syntax reference, and official Holistics DBML creator attribution.
 - 📱 **Responsive Header & Smart "More" Menu**: Zero-overflow responsive top bar with grouped actions, mobile-friendly touch targets, and persistent quick-access tools.
-- 🔒 **Secure Express Server Proxy**: `GEMINI_API_KEY` is kept safe on the server side (`server.js`) so client browsers never expose your API credentials.
-- 🔄 **Real-Time Cloud Persistence**: Auto-syncs schemas, tables, and project states to Firebase Firestore with Google SSO authentication support.
+- 🔒 **Hardened Express Backend (`server.js` + `serverFirebase.js`)**: `GEMINI_API_KEY` and payment secrets stay strictly server-side; Express enforces tiered in-memory rate limiting (configurable live in Admin Console), local cryptographic Firebase Admin SDK JWT verification (`verifyIdToken`), Application Default Credentials (ADC) for Firestore, and monitor-first Firebase App Check (reCAPTCHA v3).
+- 🔄 **Real-Time Cloud Persistence & Strict RBAC**: Auto-syncs schemas, tables, and project states to Cloud Firestore with first-party Google SSO proxy support (`/__/auth/*`), atomic counter guards, and staged strict security rules (`firestore.rules.strict`).
 - 🕒 **Version Control & History**: Track schema changes, create version snapshots, and revert to previous states whenever needed.
 - 📁 **Project & Folder Management**: Organize schemas into folders, search, clone, or export to DBML, SQL DDL, HTML Data Dictionary, PNG, or SVG.
 - 📜 **Privacy & Legal Pages (`/privacy-policy`, `/terms-of-service`)**: 100% intellectual property ownership retention for database designs.
@@ -63,13 +63,13 @@ In AI Studio, environment variables are managed securely via the platform interf
 ## 🛠️ Tech Stack
 
 - **Frontend Framework**: Vue 3 (Composition API, `<script setup>`)
-- **Backend Server**: Express.js (`server.js`) for server-side Gemini API proxying & static serving
+- **Backend Server**: Express 5 (`server.js` + `serverFirebase.js`) with Firebase Admin SDK (ADC + local JWT verification), tiered rate limiting, and server-side Gemini API proxying
 - **State Management**: Reactive Vue Store (`/src/stores/schemaStore.js`)
 - **Code Editor**: CodeMirror 6 with custom DBML syntax highlights
 - **Styling**: Tailwind CSS v4
 - **Icons**: Lucide Icons (`lucide-vue-next`) & Vector Brand Icons (`/public/icons/`)
-- **Database**: Firebase Firestore & Firebase Auth (Google SSO)
-- **AI Integration**: `@google/genai` (Server-Side Gemini 2.5 Flash model)
+- **Database & Security**: Firebase Firestore, Firebase Auth (Google SSO + first-party `/__/auth/*` proxy), Firebase Admin SDK, and Firebase App Check (reCAPTCHA v3)
+- **AI Integration**: `@google/genai` (Server-Side Gemini 3.8 Flash / Gemini 4 Argon / Gemini Pro models)
 - **Build Tooling**: Vite, TypeScript, Esbuild
 
 ---
@@ -77,7 +77,13 @@ In AI Studio, environment variables are managed securely via the platform interf
 ## 📂 Project Structure
 
 ```text
-├── server.js                   # Express server with /api/generate-schema endpoint & Vite middleware
+├── server.js                   # Express 5 server: AI proxy, tiered rate limiting, billing webhooks & auth proxy
+├── serverFirebase.js           # Firebase Admin SDK adapter (ADC Firestore, local JWT verifyIdToken, App Check)
+├── firestore.rules             # Active Cloud Firestore security rules (atomic guards & RBAC)
+├── firestore.rules.strict      # Step 2 locked-down production rules (zero unauthenticated server fallbacks)
+├── PROD_DEPLOY.md              # Production architecture diagrams (Mermaid) & zero-downtime hardening runbook
+├── CHANGELOG.md                # Release history (v1.0.0 – v1.7.0)
+├── DEVELOPMENT_ACTIVITIES.md   # Complete Day-0 to present development & conversation log
 ├── dbmaps.md                   # Complete architecture & agent operational reference manual
 ├── ROADMAP.md                  # Product & Revenue Strategy, Phase milestones & marketplace vision
 ├── public/                     # Static assets, favicon, and database brand SVG icons

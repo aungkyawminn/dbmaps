@@ -84,6 +84,17 @@
           </div>
         </div>
 
+        <!-- Billing Rate-Limit Cooldown Notice -->
+        <div
+          v-if="(state.rateLimitCooldowns?.billing?.seconds || 0) > 0"
+          class="flex items-center justify-between gap-2 p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 text-xs text-amber-800 dark:text-amber-300"
+        >
+          <span class="font-medium">Too many billing requests — please wait briefly before trying again.</span>
+          <span class="font-mono font-bold tabular-nums px-2 py-0.5 rounded bg-amber-100 dark:bg-amber-900/60 text-amber-700 dark:text-amber-200 shrink-0">
+            {{ state.rateLimitCooldowns.billing.seconds }}s
+          </span>
+        </div>
+
         <!-- Live TallySale Invoice Created & Redirect Box -->
         <div
           v-if="generatedInvoice"

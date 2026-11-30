@@ -5,6 +5,31 @@ This changelog is also visible in-app at [`/changelog`](/changelog) alongside th
 
 ---
 
+## [v1.7.0] - 2026-11-29
+
+### Added
+- **Multi-Layer Rate Limiting & Admin Configuration UI (`server.js`, `AdminPage.vue`, `AdminDashboardModal.vue`, `schemaStore.js`)**:
+  - Implemented 0ms in-memory rate-limiting middleware backed by Firestore-persisted configuration (`system/config.rateLimits`), bounded RAM buckets (`MAX_RATE_LIMIT_BUCKETS = 10,000` with 60s expiry sweeps), optional non-blocking async multi-instance Cloud Run convergence (`rate_limits`), and standard `RateLimit-*` / `Retry-After` response headers.
+  - Added tiered per-endpoint policies covering Presto AI (`aiFreePerMin`, `aiProPerMin`, `aiIpBurstPerMin`), Billing (`billingPerMin`), Webhooks (`webhookPerMin`), Admin (`adminPerMin`), Auth Proxy (`authProxyPerMin`), and General API (`generalApiPerMin`).
+  - Added a live **Rate Limiting & Abuse Protection** settings card in Admin Console (System Config) with a master kill switch, multi-instance sync toggle, window/cache TTL tuning, live server bucket telemetry, and Reset Defaults.
+  - Added reactive HTTP `429` countdown banners in `PrestoAgentPanel.vue`, `AiGenModal.vue`, and `BillingModal.vue` (preserving typed prompts), visibility-aware 15s presence heartbeats, 800ms direct-sync coalescing, and per-session clone/upvote deduplication.
+- **Firebase Admin SDK Migration (`serverFirebase.js`, `server.js`)**:
+  - Introduced a unified server-side Firebase Admin SDK adapter using Application Default Credentials (ADC — zero static service account key files) against the named Firestore database, with a zero-downtime Step 1 Web SDK fallback until IAM (`roles/datastore.user`) is granted and an opt-in `REQUIRE_FIREBASE_ADMIN=true` strict mode.
+  - Upgraded Firebase ID token verification from Identity Toolkit REST calls to local cryptographic `verifyIdToken()` (<1ms, zero network hop, zero IAM required).
+  - Added read-only **Security Runtime Status** visibility inside Admin Console showing live Firestore server driver, ID token verifier mode, and App Check status.
+- **Firebase App Check Integration (`src/firebase.js`, `serverFirebase.js`, `schemaStore.js`)**:
+  - Integrated `ReCaptchaV3Provider` with auto-refresh in monitor-first mode (safe no-op until `VITE_RECAPTCHA_SITE_KEY` is configured), fail-open `X-Firebase-AppCheck` header forwarding, and optional server-side token monitoring (`ENFORCE_API_APP_CHECK`).
+- **Zero-Downtime Step 2 Strict Rules & Deployment Runbook (`firestore.rules.strict`, `PROD_DEPLOY.md`)**:
+  - Hardened live `firestore.rules` with atomic `+1` counter guards (`views`, `clonesCount`, `votes`), `isValidId()` path validation, and schema-bounded `rate_limits` rules.
+  - Prepared `firestore.rules.strict` removing all `!isSignedIn()` read/write fallbacks on `users`, `payment_requests`, `usage_logs`, `system`, and `rate_limits` for zero-downtime Step 2 promotion once Admin SDK IAM is verified live.
+
+### Security & Fixes
+- Switched Express IP extraction to trusted `req.ip` (`app.set('trust proxy', 1)`) instead of raw left-most `X-Forwarded-For` to prevent IP-spoofing rate-limit bypasses.
+- Required strict `requireAuth` on `/api/generate-schema` and `/api/tallysale/*`, removed untrusted client `_config` overrides, enforced confirmed upstream gateway approval before Pro tier activation in `/api/tallysale/verify-payment`, and waited for Firebase auth restoration on AYA PGW redirect callbacks (`App.vue`).
+- Strictly bound `/api/user-profile` and `/api/user-profile/complete-tour` Firestore access to verified JWT identity and scoped rate-limit/security runtime telemetry on `/api/system-config` strictly to authenticated admins.
+
+---
+
 ## [v1.6.0] - 2026-11-09
 
 ### Added

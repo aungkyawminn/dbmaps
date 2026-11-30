@@ -291,12 +291,15 @@
 
           <button
             @click="generateSchema"
-            :disabled="isLoading || !userPrompt.trim() || userPrompt.length > state.userProfile.maxPromptLength"
+            :disabled="isLoading || (state.rateLimitCooldowns?.ai?.seconds || 0) > 0 || !userPrompt.trim() || userPrompt.length > state.userProfile.maxPromptLength"
             class="px-5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-medium rounded-xl transition flex items-center gap-1.5 shadow-sm disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
           >
             <Loader2 v-if="isLoading" class="w-3.5 h-3.5 animate-spin" />
             <Sparkles v-else class="w-3.5 h-3.5 text-amber-300" />
-            <span>{{ isLoading ? 'Consulting Presto...' : (previewResult ? 'Consult Again' : 'Consult Presto AI') }}</span>
+            <span v-if="(state.rateLimitCooldowns?.ai?.seconds || 0) > 0" class="font-mono tabular-nums">
+              Cooldown ({{ state.rateLimitCooldowns.ai.seconds }}s)
+            </span>
+            <span v-else>{{ isLoading ? 'Consulting Presto...' : (previewResult ? 'Consult Again' : 'Consult Presto AI') }}</span>
           </button>
         </div>
       </div>

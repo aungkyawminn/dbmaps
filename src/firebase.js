@@ -26,6 +26,11 @@ import {
   limit
 } from 'firebase/firestore';
 import { getAnalytics, isSupported, logEvent } from 'firebase/analytics';
+import {
+  initializeAppCheck,
+  ReCaptchaV3Provider,
+  getToken as getAppCheckToken
+} from 'firebase/app-check';
 import firebaseConfig from '../firebase-applet-config.json' with { type: 'json' };
 
 // Dynamically use the custom domain (e.g. dbmaps.app) as authDomain when accessed from it,
@@ -33,7 +38,10 @@ import firebaseConfig from '../firebase-applet-config.json' with { type: 'json' 
 // instead of https://dbmaps-13772.firebaseapp.com (which is blocked by ISPs in Myanmar).
 const runtimeFirebaseConfig = { ...firebaseConfig };
 if (typeof window !== 'undefined') {
-  const customAuthDomain = import.meta.env?.VITE_FIREBASE_AUTH_DOMAIN;
+  const rawCustomAuthDomain = import.meta.env?.VITE_FIREBASE_AUTH_DOMAIN;
+  const customAuthDomain = typeof rawCustomAuthDomain === 'string'
+    ? rawCustomAuthDomain.trim().replace(/^https?:\/\//i, '').replace(/\/.*$/, '')
+    : '';
   const host = window.location.hostname;
   if (customAuthDomain) {
     runtimeFirebaseConfig.authDomain = customAuthDomain;
@@ -68,6 +76,51 @@ googleProvider.setCustomParameters({
 });
 
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId || '(default)');
+
+// Initialize Firebase App Check (reCAPTCHA v3 — Monitor Mode First)
+// Safe no-op if no site key is configured yet so local dev & Step 1 cutover never break.
+const recaptchaSiteKey = (
+  (typeof import.meta !== 'undefined' && import.meta.env?.VITE_RECAPTCHA_SITE_KEY) ||
+  firebaseConfig.recaptchaSiteKey ||
+  ''
+).trim();
+
+export let appCheck = null;
+export const isAppCheckConfigured = Boolean(recaptchaSiteKey);
+
+if (typeof window !== 'undefined' && recaptchaSiteKey) {
+  try {
+    const debugToken = import.meta.env?.VITE_FIREBASE_APPCHECK_DEBUG_TOKEN;
+    if (debugToken && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')) {
+      self.FIREBASE_APPCHECK_DEBUG_TOKEN = debugToken === 'true' ? true : debugToken;
+    }
+    appCheck = initializeAppCheck(app, {
+      provider: new ReCaptchaV3Provider(recaptchaSiteKey),
+      isTokenAutoRefreshEnabled: true
+    });
+  } catch (err) {
+    console.warn('[AppCheck] Initialization warning (fail-open):', err?.message || err);
+  }
+}
+
+// Fail-open helper with a 1.5s cap so slow/ISP-throttled reCAPTCHA never stalls API requests
+export async function getAppCheckHeaderValue() {
+  if (!appCheck) return null;
+  let timer = null;
+  try {
+    const tokenPromise = getAppCheckToken(appCheck, false)
+      .then((res) => res?.token || null)
+      .catch(() => null);
+    const timeoutPromise = new Promise((resolve) => {
+      timer = setTimeout(() => resolve(null), 1500);
+    });
+    return await Promise.race([tokenPromise, timeoutPromise]);
+  } catch (_) {
+    return null;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
 
 // Initialize Google / Firebase Analytics if supported in this environment
 export let analytics = null;

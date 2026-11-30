@@ -20,7 +20,9 @@ import {
   query,
   where,
   orderBy,
-  handleFirestoreError
+  handleFirestoreError,
+  getAppCheckHeaderValue,
+  isAppCheckConfigured
 } from '../firebase.js';
 
 // Load stored theme safely
@@ -547,7 +549,7 @@ export const state = reactive({
     totalSteps: 8
   },
 
-  // System Configurations
+  // System Configurations (Backward-compatible defaults for rateLimits)
   systemConfig: {
     aiModel: 'gemini-3.8-flash',
     freeTierMonthlyCredits: 50000,
@@ -555,7 +557,48 @@ export const state = reactive({
     freeMaxPromptLength: 3000,
     proMaxPromptLength: 20000,
     tallySaleInvoiceUrl: 'https://api.tallysale.com',
-    enableUpgradeCredits: true
+    enableUpgradeCredits: true,
+    rateLimits: {
+      enabled: true,
+      syncAcrossInstances: true,
+      configCacheTtlSeconds: 60,
+      windowSeconds: 60,
+      aiFreePerMin: 10,
+      aiProPerMin: 25,
+      aiIpBurstPerMin: 30,
+      billingPerMin: 10,
+      webhookPerMin: 60,
+      adminPerMin: 60,
+      authProxyPerMin: 100,
+      generalApiPerMin: 150
+    }
+  },
+
+  // Live Rate-Limit Server Cache Status (Populated for Admin Console observability)
+  rateLimitCache: {
+    activeBuckets: 0,
+    maxBuckets: 10000,
+    configCachedAt: null,
+    ttlSeconds: 60
+  },
+
+  // Read-only Runtime Security Posture Status (Populated for Admin Console observability)
+  securityStatus: {
+    firestoreDriver: 'unknown',
+    tokenVerifier: 'unknown',
+    requireAdminSdk: false,
+    adminProbeCompleted: false,
+    appCheckMode: 'monitor',
+    appCheckConfiguredOnClient: isAppCheckConfigured,
+    appCheckStats: { verified: 0, missing: 0, invalid: 0 },
+    projectId: null,
+    firestoreDatabaseId: null
+  },
+
+  // Client-Side Reactive Cooldown Banners on HTTP 429 Responses
+  rateLimitCooldowns: {
+    ai: { until: 0, seconds: 0, message: '' },
+    billing: { until: 0, seconds: 0, message: '' }
   },
   
   // UI Modals
@@ -896,6 +939,13 @@ export async function getAuthHeaders(extraHeaders = {}) {
       console.warn('Failed to retrieve Firebase ID token:', e.message);
     }
   }
+  // Opportunistically attach Firebase App Check token when reCAPTCHA v3 is configured (fail-open)
+  try {
+    const appCheckToken = await getAppCheckHeaderValue();
+    if (appCheckToken) {
+      headers['X-Firebase-AppCheck'] = appCheckToken;
+    }
+  } catch (_) {}
   return headers;
 }
 
@@ -919,7 +969,14 @@ export async function fetchUserProfile() {
         }
       }
       if (data.sysConfig) {
-        state.systemConfig = { ...state.systemConfig, ...data.sysConfig };
+        state.systemConfig = {
+          ...state.systemConfig,
+          ...data.sysConfig,
+          rateLimits: {
+            ...(state.systemConfig.rateLimits || {}),
+            ...(data.sysConfig.rateLimits || {})
+          }
+        };
       }
     }
   } catch (err) {
@@ -1287,9 +1344,28 @@ export const isSyncingFromRemote = false;
 let isFirestoreQuotaExceeded = false;
 const lastSyncedHashes = {};
 
-export async function syncActiveProjectToFirestore(targetProjectId = null) {
+let lastDirectSyncAt = {};
+const MIN_DIRECT_SYNC_INTERVAL_MS = 800;
+
+export async function syncActiveProjectToFirestore(targetProjectId = null, force = false) {
   const projectIdToSync = targetProjectId || state.activeProjectId;
   if (!projectIdToSync || isFirestoreQuotaExceeded) return;
+
+  // Coalesce burst direct writes within 800ms into the debounced queue unless explicitly flushed
+  if (!force) {
+    const now = Date.now();
+    const prev = lastDirectSyncAt[projectIdToSync] || 0;
+    if (now - prev < MIN_DIRECT_SYNC_INTERVAL_MS) {
+      if (syncTimeout) clearTimeout(syncTimeout);
+      syncTimeout = setTimeout(() => {
+        syncActiveProjectToFirestore(projectIdToSync, true);
+      }, MIN_DIRECT_SYNC_INTERVAL_MS);
+      return;
+    }
+    lastDirectSyncAt[projectIdToSync] = now;
+  } else {
+    lastDirectSyncAt[projectIdToSync] = Date.now();
+  }
 
   const proj = state.projects.find(p => p.id === projectIdToSync);
   if (!proj || isProjectSyncingFromRemote(proj.id)) return;
@@ -1446,7 +1522,7 @@ export async function flushActiveProjectSync(targetProjectId = null) {
   if (!proj || isUntouchedBlankStarter(proj)) {
     return;
   }
-  return await syncActiveProjectToFirestore(idToSync);
+  return await syncActiveProjectToFirestore(idToSync, true);
 }
 
 export async function forceSaveProject() {
@@ -1605,9 +1681,18 @@ export function subscribeToActiveSharedProject(projectId) {
   }
 }
 
-// Realtime Presence Sync for Live Collaborators per active schema
+let presenceVisibilityHandler = null;
+
+// Realtime Presence Sync for Live Collaborators per active schema (Visibility-aware 15s heartbeat)
 export function startPresenceTracking() {
-  if (presenceHeartbeatTimer) clearInterval(presenceHeartbeatTimer);
+  if (presenceHeartbeatTimer) {
+    clearInterval(presenceHeartbeatTimer);
+    presenceHeartbeatTimer = null;
+  }
+  if (presenceVisibilityHandler && typeof document !== 'undefined') {
+    document.removeEventListener('visibilitychange', presenceVisibilityHandler);
+    presenceVisibilityHandler = null;
+  }
   if (unsubscribePresence) {
     unsubscribePresence();
     unsubscribePresence = null;
@@ -1619,6 +1704,10 @@ export function startPresenceTracking() {
 
   const broadcastPresence = async () => {
     try {
+      // Skip Firestore heartbeat writes while browser tab is hidden to save ~70% idle write load
+      if (typeof document !== 'undefined' && document.hidden) {
+        return;
+      }
       const u = state.currentUser;
       const myPresence = {
         sessionId,
@@ -1640,9 +1729,18 @@ export function startPresenceTracking() {
     }
   };
 
-  // Heartbeat every 6s
+  // Heartbeat every 15s while tab is active (immediately refreshes when tab regains focus)
   broadcastPresence();
-  presenceHeartbeatTimer = setInterval(broadcastPresence, 6000);
+  presenceHeartbeatTimer = setInterval(broadcastPresence, 15000);
+
+  if (typeof document !== 'undefined') {
+    presenceVisibilityHandler = () => {
+      if (!document.hidden) {
+        broadcastPresence();
+      }
+    };
+    document.addEventListener('visibilitychange', presenceVisibilityHandler);
+  }
 
   // Listen to other collaborators in this specific schema room
   try {
@@ -1653,8 +1751,8 @@ export function startPresenceTracking() {
 
       snapshot.forEach(docSnap => {
         const peer = docSnap.data();
-        // Consider active if seen within the last 20 seconds
-        if (peer && peer.lastSeen && (now - peer.lastSeen) < 20000) {
+        // Consider active if seen within the last 45 seconds (3x heartbeat window)
+        if (peer && peer.lastSeen && (now - peer.lastSeen) < 45000) {
           activePeers.push({
             id: peer.sessionId || peer.uid,
             name: peer.sessionId === sessionId ? `${peer.name} (You)` : peer.name,
@@ -1684,6 +1782,10 @@ export function stopPresenceTracking() {
   if (presenceHeartbeatTimer) {
     clearInterval(presenceHeartbeatTimer);
     presenceHeartbeatTimer = null;
+  }
+  if (presenceVisibilityHandler && typeof document !== 'undefined') {
+    document.removeEventListener('visibilitychange', presenceVisibilityHandler);
+    presenceVisibilityHandler = null;
   }
   if (unsubscribePresence) {
     try {
@@ -4156,13 +4258,18 @@ export function cloneMarketplaceTemplate(template, targetFolderId = null) {
   }
   saveGuestProjectsToStorage();
 
-  // If this was a community-submitted template, record clone count in Firestore
+  // If this was a community-submitted template, record clone count in Firestore (deduplicated once per session)
   if (!template.isSystem && template.id && template.id.startsWith('mkt-')) {
     try {
-      const docRef = doc(db, 'marketplace_templates', template.id);
-      const newClonesCount = (template.clonesCount || 0) + 1;
-      template.clonesCount = newClonesCount;
-      updateDoc(docRef, { clonesCount: newClonesCount }).catch(() => {});
+      const cloneKey = `dbmaps_cloned_${template.id}`;
+      const alreadyCounted = typeof sessionStorage !== 'undefined' && sessionStorage.getItem(cloneKey) === '1';
+      if (!alreadyCounted) {
+        if (typeof sessionStorage !== 'undefined') sessionStorage.setItem(cloneKey, '1');
+        const docRef = doc(db, 'marketplace_templates', template.id);
+        const newClonesCount = (template.clonesCount || 0) + 1;
+        template.clonesCount = newClonesCount;
+        updateDoc(docRef, { clonesCount: newClonesCount }).catch(() => {});
+      }
     } catch (e) {
       console.warn('Could not increment clone count:', e);
     }
@@ -4573,12 +4680,60 @@ export function openPrestoAiWithAuthCheck() {
   return true;
 }
 
+let rateLimitTickTimer = null;
+
+export function triggerRateLimitCooldown(scope = 'ai', retryAfterSeconds = 15, message = '') {
+  const safeSec = Math.max(1, Math.min(3600, Math.ceil(Number(retryAfterSeconds) || 15)));
+  const target = state.rateLimitCooldowns[scope];
+  if (!target) return;
+
+  target.until = Date.now() + safeSec * 1000;
+  target.seconds = safeSec;
+  target.message = message || `Rate limit reached. Please wait ${safeSec}s before retrying.`;
+
+  if (!rateLimitTickTimer && typeof setInterval !== 'undefined') {
+    rateLimitTickTimer = setInterval(() => {
+      const now = Date.now();
+      let anyActive = false;
+      for (const key of Object.keys(state.rateLimitCooldowns)) {
+        const entry = state.rateLimitCooldowns[key];
+        if (entry.until > now) {
+          entry.seconds = Math.max(1, Math.ceil((entry.until - now) / 1000));
+          anyActive = true;
+        } else if (entry.seconds !== 0 || entry.until !== 0) {
+          entry.until = 0;
+          entry.seconds = 0;
+          entry.message = '';
+        }
+      }
+      if (!anyActive && rateLimitTickTimer) {
+        clearInterval(rateLimitTickTimer);
+        rateLimitTickTimer = null;
+      }
+    }, 1000);
+  }
+}
+
+function extractRetryAfterSeconds(response, data) {
+  if (data && typeof data.retryAfterSeconds === 'number' && data.retryAfterSeconds > 0) {
+    return Math.ceil(data.retryAfterSeconds);
+  }
+  const hdr = response?.headers?.get?.('Retry-After') || response?.headers?.get?.('RateLimit-Reset');
+  const parsed = Number(hdr);
+  if (Number.isFinite(parsed) && parsed > 0) return Math.ceil(parsed);
+  return 15;
+}
+
 // Generate schema with server-side Gemini API + Token Metering (Auto-detects new vs existing schema context)
 export async function generateSchemaWithAI(prompt, dialect = 'postgres', mode = 'auto', conversationHistory = []) {
   if (!state.currentUser || !state.currentUser.isLoggedIn) {
     state.authModalPromptReason = 'ai_presto';
     state.modals.auth = true;
     throw new Error('Please sign in to use Presto AI Schema Agent. Registered users receive 50,000 free monthly AI credits.');
+  }
+
+  if (state.rateLimitCooldowns.ai.seconds > 0) {
+    throw new Error(`Please wait ${state.rateLimitCooldowns.ai.seconds}s before sending another Presto AI request.`);
   }
 
   const proj = activeProject.value;
@@ -4602,16 +4757,21 @@ export async function generateSchemaWithAI(prompt, dialect = 'postgres', mode = 
       existingTables,
       existingRelationships,
       conversationHistory,
-      userId: state.currentUser.id || 'guest',
-      userEmail: state.currentUser.email || '',
       userName: state.currentUser.name || ''
     })
   });
 
   const data = await response.json();
   if (!response.ok || !data.success) {
-    if (response.status === 402 && isUpgradeCreditsEnabled.value) {
+    if (response.status === 401) {
+      state.authModalPromptReason = 'ai_presto';
+      state.modals.auth = true;
+    } else if (response.status === 402 && isUpgradeCreditsEnabled.value) {
       state.modals.billing = true; // Automatically open billing modal on insufficient credits
+    } else if (response.status === 429 && data.code === 'RATE_LIMIT_EXCEEDED') {
+      const waitSec = extractRetryAfterSeconds(response, data);
+      triggerRateLimitCooldown('ai', waitSec, data.error);
+      addToast('Slow Down — Cooldown Active', `Presto AI rate limit reached. Try again in ${waitSec}s.`, 'warning');
     }
     throw new Error(data.error || 'Failed to generate schema with AI');
   }
@@ -5172,32 +5332,53 @@ export async function applyAiGeneratedSchema(aiResult, mode = 'auto') {
 }
 
 // Create TallySale Seller Invoice via backend HMAC SHA256 integration
+let billingInvoiceInFlight = false;
+let billingVerifyInFlight = false;
+
 export async function createTallySaleInvoice(options = {}) {
+  if (!state.currentUser || !state.currentUser.isLoggedIn) {
+    state.modals.auth = true;
+    throw new Error('Please sign in with Google before creating a billing invoice.');
+  }
+  if (state.rateLimitCooldowns.billing.seconds > 0) {
+    throw new Error(`Please wait ${state.rateLimitCooldowns.billing.seconds}s before retrying billing.`);
+  }
+  if (billingInvoiceInFlight) {
+    throw new Error('An invoice request is already in progress. Please wait.');
+  }
+
+  billingInvoiceInFlight = true;
   try {
+    const cleanOptions = typeof options === 'object' && options !== null ? { ...options } : {};
+    delete cleanOptions._config;
+
     const payload = typeof options === 'string'
       ? {
           plan: options,
-          userId: state.currentUser.id || 'guest',
-          userEmail: state.currentUser.email || '',
           userName: state.currentUser.name || 'Developer',
           currency: 'MMK'
         }
       : {
-          userId: state.currentUser.id || 'guest',
-          userEmail: state.currentUser.email || '',
           userName: state.currentUser.name || 'Developer',
           plan: 'pro',
           currency: 'MMK',
-          ...options
+          ...cleanOptions
         };
 
+    const headers = await getAuthHeaders();
     const res = await fetch('/api/tallysale/create-invoice', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify(payload)
     });
     const data = await res.json();
+    if (res.status === 429) {
+      const waitSec = extractRetryAfterSeconds(res, data);
+      triggerRateLimitCooldown('billing', waitSec, data.error);
+      throw new Error(data.error || `Too many billing requests. Try again in ${waitSec}s.`);
+    }
     if (!res.ok && !data.invoice && !data.data) {
+      if (res.status === 401) state.modals.auth = true;
       throw new Error(data.error || 'Failed to create invoice with TallySale API');
     }
     const inv = data.invoice || data.data;
@@ -5208,20 +5389,33 @@ export async function createTallySaleInvoice(options = {}) {
   } catch (err) {
     addToast('TallySale API Error', err.message, 'error');
     throw err;
+  } finally {
+    billingInvoiceInFlight = false;
   }
 }
 
 // Generate Merchant SSO URL for Customer Portal
-export async function fetchMerchantSsoUrl(email = '', config = {}) {
+export async function fetchMerchantSsoUrl(email = '') {
+  if (!state.currentUser || !state.currentUser.isLoggedIn) {
+    state.modals.auth = true;
+    throw new Error('Please sign in with Google to open the billing portal.');
+  }
   try {
     const targetEmail = email || state.currentUser.email || 'developer@dbmaps.io';
+    const headers = await getAuthHeaders();
     const res = await fetch('/api/tallysale/merchant-sso-url', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: targetEmail, _config: config })
+      headers,
+      body: JSON.stringify({ email: targetEmail })
     });
     const data = await res.json();
+    if (res.status === 429) {
+      const waitSec = extractRetryAfterSeconds(res, data);
+      triggerRateLimitCooldown('billing', waitSec, data.error);
+      throw new Error(data.error || `Too many billing portal requests. Try again in ${waitSec}s.`);
+    }
     if (!res.ok || !data.url) {
+      if (res.status === 401) state.modals.auth = true;
       throw new Error(data.error || 'Failed to generate Customer Portal SSO URL');
     }
     return data.url;
@@ -5233,18 +5427,34 @@ export async function fetchMerchantSsoUrl(email = '', config = {}) {
 
 // Verify TallySale Payment Status (or forward AYA PGW callback)
 export async function verifyTallySalePayment(params = {}) {
+  if (!state.currentUser || !state.currentUser.isLoggedIn) {
+    state.modals.auth = true;
+    throw new Error('Please sign in with Google to verify your payment.');
+  }
+  if (billingVerifyInFlight) {
+    throw new Error('Payment verification is already running. Please wait.');
+  }
+  billingVerifyInFlight = true;
   try {
-    const body = typeof params === 'object' && params !== null
-      ? { userId: state.currentUser.id || 'guest', ...params }
-      : { requestId: params, userId: state.currentUser.id || 'guest' };
+    const rawBody = typeof params === 'object' && params !== null
+      ? { ...params }
+      : { requestId: params };
+    delete rawBody._config;
 
+    const headers = await getAuthHeaders();
     const res = await fetch('/api/tallysale/verify-payment', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body)
+      headers,
+      body: JSON.stringify(rawBody)
     });
     const data = await res.json();
+    if (res.status === 429) {
+      const waitSec = extractRetryAfterSeconds(res, data);
+      triggerRateLimitCooldown('billing', waitSec, data.error);
+      throw new Error(data.error || `Too many verification requests. Try again in ${waitSec}s.`);
+    }
     if (!res.ok) {
+      if (res.status === 401) state.modals.auth = true;
       throw new Error(data.error || 'Failed to verify payment with TallySale');
     }
 
@@ -5258,6 +5468,8 @@ export async function verifyTallySalePayment(params = {}) {
   } catch (err) {
     addToast('Verification Error', err.message, 'error');
     throw err;
+  } finally {
+    billingVerifyInFlight = false;
   }
 }
 
@@ -5313,16 +5525,38 @@ export async function fetchUserPayments() {
   }
 }
 
-// Admin: Fetch all users and payment requests
+// Admin: Fetch all users, payment requests, and latest cached system/rate-limit config
 export async function fetchAdminUsersAndPayments() {
   try {
     const headers = await getAuthHeaders();
-    const [uRes, pRes] = await Promise.all([
+    const [uRes, pRes, cRes] = await Promise.all([
       fetch('/api/admin/users', { headers }),
-      fetch('/api/admin/payment-requests', { headers })
+      fetch('/api/admin/payment-requests', { headers }),
+      fetch('/api/system-config', { headers })
     ]);
     const uData = await uRes.json();
     const pData = await pRes.json();
+    const cData = await cRes.json().catch(() => null);
+    if (cData && cData.config) {
+      state.systemConfig = {
+        ...state.systemConfig,
+        ...cData.config,
+        rateLimits: {
+          ...(state.systemConfig.rateLimits || {}),
+          ...(cData.config.rateLimits || {})
+        }
+      };
+    }
+    if (cData && cData.rateLimitCache) {
+      state.rateLimitCache = { ...state.rateLimitCache, ...cData.rateLimitCache };
+    }
+    if (cData && cData.securityStatus) {
+      state.securityStatus = {
+        ...state.securityStatus,
+        ...cData.securityStatus,
+        appCheckConfiguredOnClient: isAppCheckConfigured || Boolean(cData.securityStatus.appCheckConfiguredOnClient)
+      };
+    }
     return {
       users: uData.users || [],
       requests: pData.requests || [],
@@ -5393,7 +5627,7 @@ export async function adminApprovePayment(requestId, status = 'APPROVED') {
   }
 }
 
-// Admin: Update System Config Limits
+// Admin: Update System & Rate-Limit Configs (Persists to Firestore & refreshes server in-memory cache immediately)
 export async function adminUpdateSystemConfig(config) {
   try {
     const headers = await getAuthHeaders();
@@ -5407,7 +5641,14 @@ export async function adminUpdateSystemConfig(config) {
       throw new Error(data.error || 'Failed to update system config');
     }
     if (data.config) {
-      state.systemConfig = { ...state.systemConfig, ...data.config };
+      state.systemConfig = {
+        ...state.systemConfig,
+        ...data.config,
+        rateLimits: {
+          ...(state.systemConfig.rateLimits || {}),
+          ...(data.config.rateLimits || {})
+        }
+      };
       if (state.userProfile && state.userProfile.tier === 'free') {
         state.userProfile.monthlyCreditAllowance = data.config.freeTierMonthlyCredits;
         if (config.applyToExistingFreeUsers) {
@@ -5415,9 +5656,19 @@ export async function adminUpdateSystemConfig(config) {
         }
       }
     }
+    if (data.rateLimitCache) {
+      state.rateLimitCache = { ...state.rateLimitCache, ...data.rateLimitCache };
+    }
+    if (data.securityStatus) {
+      state.securityStatus = {
+        ...state.securityStatus,
+        ...data.securityStatus,
+        appCheckConfiguredOnClient: isAppCheckConfigured || Boolean(data.securityStatus.appCheckConfiguredOnClient)
+      };
+    }
     const msg = data.updatedUsersCount > 0 
-      ? `Saved! Applied ${Number(config.freeTierMonthlyCredits).toLocaleString()} credits to ${data.updatedUsersCount} free users.`
-      : 'Updated global credit and prompt length tier settings.';
+      ? `Saved! Applied ${Number(config.freeTierMonthlyCredits).toLocaleString()} credits to ${data.updatedUsersCount} free users & refreshed rate-limit cache.`
+      : 'Saved to Firestore & refreshed in-memory rate-limit cache immediately.';
     addToast('System Config Saved', msg, 'success');
     return data.config;
   } catch (err) {

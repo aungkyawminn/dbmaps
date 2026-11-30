@@ -468,6 +468,20 @@
 
       <!-- Prompt Input Composer at Bottom -->
       <div class="p-2.5 border-t border-slate-200 dark:border-slate-700/80 bg-slate-50/90 dark:bg-slate-900/90 space-y-1.5 shrink-0">
+        <!-- Live Rate-Limit Cooldown Banner -->
+        <div
+          v-if="(state.rateLimitCooldowns?.ai?.seconds || 0) > 0"
+          class="flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 text-[11px] text-amber-800 dark:text-amber-300"
+        >
+          <div class="flex items-center gap-1.5 min-w-0">
+            <Clock class="w-3.5 h-3.5 text-amber-500 shrink-0" />
+            <span class="truncate font-medium">Cooldown active — ready to consult again soon</span>
+          </div>
+          <span class="font-mono font-bold tabular-nums px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-900/60 text-amber-700 dark:text-amber-200 shrink-0">
+            {{ state.rateLimitCooldowns.ai.seconds }}s
+          </span>
+        </div>
+
         <div class="relative">
           <textarea
             v-model="userPrompt"
@@ -481,9 +495,9 @@
           <button
             type="button"
             @click="sendPrompt"
-            :disabled="isLoading || !userPrompt.trim() || userPrompt.length > (state.userProfile?.maxPromptLength || 3000)"
+            :disabled="isLoading || (state.rateLimitCooldowns?.ai?.seconds || 0) > 0 || !userPrompt.trim() || userPrompt.length > (state.userProfile?.maxPromptLength || 3000)"
             class="absolute right-2 bottom-2.5 p-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-            title="Send message to Presto Consultant (Enter)"
+            :title="(state.rateLimitCooldowns?.ai?.seconds || 0) > 0 ? `Cooldown: wait ${state.rateLimitCooldowns.ai.seconds}s` : 'Send message to Presto Consultant (Enter)'"
           >
             <Loader2 v-if="isLoading" class="w-3.5 h-3.5 animate-spin" />
             <Send v-else class="w-3.5 h-3.5" />
@@ -525,7 +539,8 @@ import {
   Send,
   RotateCcw,
   Wrench,
-  ExternalLink
+  ExternalLink,
+  Clock
 } from 'lucide-vue-next';
 
 const savedTableCount = computed(() => activeProject.value?.tables?.length || 0);
@@ -696,7 +711,7 @@ function detectTargetAction(promptText) {
 
 async function sendPrompt() {
   const promptText = userPrompt.value.trim();
-  if (!promptText || isLoading.value) return;
+  if (!promptText || isLoading.value || (state.rateLimitCooldowns?.ai?.seconds || 0) > 0) return;
 
   const maxLen = state.userProfile?.maxPromptLength || 3000;
   if (promptText.length > maxLen) return;
@@ -756,6 +771,10 @@ async function sendPrompt() {
       showDetails: false
     });
   } catch (err) {
+    // Preserve typed prompt if temporarily rate-limited so user can resend immediately after cooldown
+    if ((state.rateLimitCooldowns?.ai?.seconds || 0) > 0 && !userPrompt.value) {
+      userPrompt.value = promptText;
+    }
     messages.value.push({
       id: 'msg-err-' + Date.now(),
       role: 'agent',

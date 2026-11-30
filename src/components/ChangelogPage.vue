@@ -1579,9 +1579,23 @@ async function handleSubmitIssue() {
   });
 }
 
+const upvotedIssueIds = new Set();
+
 function upvoteIssue(issueId) {
+  const storageKey = `dbmaps_upvoted_${issueId}`;
+  const alreadyVoted = upvotedIssueIds.has(issueId) ||
+    (typeof sessionStorage !== 'undefined' && sessionStorage.getItem(storageKey) === '1');
+  if (alreadyVoted) {
+    addToast({ title: 'Already Upvoted', message: 'You have already upvoted this issue in this session.', type: 'info' });
+    return;
+  }
+
   const issue = allIssuesList.value.find(i => i.id === issueId);
   if (issue) {
+    upvotedIssueIds.add(issueId);
+    if (typeof sessionStorage !== 'undefined') {
+      try { sessionStorage.setItem(storageKey, '1'); } catch (_) {}
+    }
     issue.votes = (issue.votes || 0) + 1;
     addToast({ title: 'Upvoted', message: 'Thank you for prioritizing this issue.', type: 'success' });
   }

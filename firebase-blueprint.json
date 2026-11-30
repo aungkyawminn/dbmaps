@@ -97,17 +97,32 @@
       "required": ["id", "userId", "totalTokens", "timestamp"]
     },
     "system_config": {
-      "title": "System Tier Configurations",
-      "description": "Configurable tier token allowances and TallySale URL settings",
+      "title": "System Tier & Rate-Limit Configurations",
+      "description": "Configurable AI model, tier token allowances, TallySale URL, and rate-limiting settings",
       "type": "object",
       "properties": {
+        "aiModel": { "type": "string" },
         "freeTierMonthlyCredits": { "type": "number" },
         "proTierMonthlyCredits": { "type": "number" },
         "freeMaxPromptLength": { "type": "number" },
         "proMaxPromptLength": { "type": "number" },
         "tallySaleInvoiceUrl": { "type": "string" },
+        "rateLimits": { "type": "object", "description": "Admin-configurable rate-limiting thresholds and caching policy" },
         "updatedAt": { "type": "string" }
       }
+    },
+    "rate_limits": {
+      "title": "Distributed Rate-Limit Buckets",
+      "description": "Server-managed fixed-window rate-limit counters shared across Cloud Run instances",
+      "type": "object",
+      "properties": {
+        "policy": { "type": "string", "maxLength": 40 },
+        "windowId": { "type": "number" },
+        "count": { "type": "number" },
+        "expiresAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["policy", "windowId", "count", "expiresAt", "updatedAt"]
     },
     "marketplace_templates": {
       "title": "Marketplace Database Templates",
@@ -190,7 +205,11 @@
     },
     "/system/config": {
       "schema": "system_config",
-      "description": "Global system tier settings"
+      "description": "Global system AI model, tier, and rate-limiting settings"
+    },
+    "/rate_limits/{bucketId}": {
+      "schema": "rate_limits",
+      "description": "Server-managed rate-limit synchronization buckets across Cloud Run instances"
     }
   }
 }

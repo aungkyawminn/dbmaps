@@ -965,6 +965,271 @@
               </div>
             </div>
 
+            <!-- Security Runtime Posture (Read-Only Admin Observability) -->
+            <div class="p-4 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs text-xs">
+              <div class="flex items-center justify-between gap-2 mb-3">
+                <div class="flex items-center gap-2">
+                  <ShieldCheck class="w-4 h-4 text-indigo-500" />
+                  <h3 class="font-bold text-sm text-slate-900 dark:text-white">Security Runtime Status</h3>
+                </div>
+                <span class="text-[10px] font-mono text-slate-400">
+                  DB: {{ state.securityStatus?.firestoreDatabaseId || '(default)' }}
+                </span>
+              </div>
+              <div class="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+                <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/70">
+                  <div class="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">Firestore Server Driver</div>
+                  <div class="mt-1 flex items-center gap-1.5">
+                    <span
+                      class="w-2 h-2 rounded-full shrink-0"
+                      :class="state.securityStatus?.firestoreDriver === 'admin-sdk' ? 'bg-emerald-500' : 'bg-amber-500'"
+                    ></span>
+                    <span class="font-bold text-slate-900 dark:text-white">
+                      {{ state.securityStatus?.firestoreDriver === 'admin-sdk' ? 'Firebase Admin SDK (ADC)' : 'Web SDK Fallback (Step 1)' }}
+                    </span>
+                  </div>
+                  <div class="text-[10px] text-slate-400 mt-0.5">
+                    {{ state.securityStatus?.requireAdminSdk ? 'Strict Admin Mode enforced' : 'Zero-downtime fallback active' }}
+                  </div>
+                </div>
+
+                <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/70">
+                  <div class="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">ID Token Verification</div>
+                  <div class="mt-1 flex items-center gap-1.5">
+                    <span
+                      class="w-2 h-2 rounded-full shrink-0"
+                      :class="state.securityStatus?.tokenVerifier === 'admin-jwt' ? 'bg-emerald-500' : 'bg-amber-500'"
+                    ></span>
+                    <span class="font-bold text-slate-900 dark:text-white">
+                      {{ state.securityStatus?.tokenVerifier === 'admin-jwt' ? 'Local Admin SDK JWT' : 'Identity Toolkit REST' }}
+                    </span>
+                  </div>
+                  <div class="text-[10px] text-slate-400 mt-0.5">
+                    {{ state.securityStatus?.tokenVerifier === 'admin-jwt' ? '<1ms cryptographic validation' : 'Fallback REST verification' }}
+                  </div>
+                </div>
+
+                <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/70">
+                  <div class="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">Firebase App Check</div>
+                  <div class="mt-1 flex items-center gap-1.5">
+                    <span
+                      class="w-2 h-2 rounded-full shrink-0"
+                      :class="state.securityStatus?.appCheckConfiguredOnClient ? 'bg-emerald-500' : 'bg-slate-400'"
+                    ></span>
+                    <span class="font-bold text-slate-900 dark:text-white">
+                      {{ state.securityStatus?.appCheckConfiguredOnClient ? 'Configured (reCAPTCHA v3)' : 'Not Configured Yet' }}
+                    </span>
+                  </div>
+                  <div class="text-[10px] text-slate-400 mt-0.5">
+                    API mode: {{ state.securityStatus?.appCheckMode === 'enforced' ? 'Enforced' : 'Monitor-only' }}
+                    <span v-if="state.securityStatus?.appCheckStats">
+                      · {{ state.securityStatus.appCheckStats.verified || 0 }} verified
+                    </span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Rate Limiting & Abuse Protection (Firestore-Persisted + In-Memory Cached) -->
+            <div class="p-5 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs space-y-4 text-xs">
+              <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100 dark:border-slate-800">
+                <div class="flex items-start gap-2.5">
+                  <div class="p-2 rounded-xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 shrink-0">
+                    <ShieldCheck class="w-4 h-4" />
+                  </div>
+                  <div>
+                    <div class="flex items-center gap-2 flex-wrap">
+                      <h3 class="font-bold text-sm text-slate-900 dark:text-white">Rate Limiting &amp; Abuse Protection</h3>
+                      <span
+                        class="text-[10px] px-2 py-0.5 rounded-md font-bold uppercase tracking-wide"
+                        :class="configForm.rateLimits.enabled
+                          ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                          : 'bg-amber-100 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300'"
+                      >
+                        {{ configForm.rateLimits.enabled ? 'Active · In-Memory Cache' : 'Paused (Bypass)' }}
+                      </span>
+                    </div>
+                    <p class="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                      Persisted in Firestore (<code class="font-mono">system/config</code>) and evaluated in memory at 0ms latency. Saving refreshes the server cache immediately.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  @click="resetRateLimitsToDefaults"
+                  class="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-[11px] font-semibold text-slate-600 dark:text-slate-300 transition flex items-center gap-1.5 cursor-pointer self-start sm:self-center shrink-0"
+                >
+                  <RotateCcw class="w-3.5 h-3.5" />
+                  <span>Reset Defaults</span>
+                </button>
+              </div>
+
+              <!-- Master Kill Switch & Multi-Instance Sync Toggles -->
+              <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <label class="flex items-start gap-3 p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/80 cursor-pointer">
+                  <input
+                    v-model="configForm.rateLimits.enabled"
+                    type="checkbox"
+                    class="mt-0.5 rounded text-indigo-600 focus:ring-indigo-500"
+                  />
+                  <div>
+                    <div class="font-bold text-slate-800 dark:text-slate-100">Enable Express API Rate Limiting</div>
+                    <div class="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                      Master production kill switch. Uncheck to immediately bypass all HTTP 429 checks.
+                    </div>
+                  </div>
+                </label>
+
+                <label class="flex items-start gap-3 p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/80 cursor-pointer">
+                  <input
+                    v-model="configForm.rateLimits.syncAcrossInstances"
+                    type="checkbox"
+                    class="mt-0.5 rounded text-indigo-600 focus:ring-indigo-500"
+                  />
+                  <div>
+                    <div class="font-bold text-slate-800 dark:text-slate-100">Async Multi-Instance Firestore Sync</div>
+                    <div class="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                      Shares high-cost AI &amp; Billing burst counts across Cloud Run containers in the background.
+                    </div>
+                  </div>
+                </label>
+              </div>
+
+              <!-- Cache & Window Controls + Live Cache Telemetry -->
+              <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label class="block font-semibold mb-1 text-slate-700 dark:text-slate-300">Rate Window (Seconds)</label>
+                  <input
+                    v-model.number="configForm.rateLimits.windowSeconds"
+                    type="number"
+                    min="10"
+                    max="3600"
+                    class="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500 font-mono"
+                  />
+                  <span class="text-[10px] text-slate-400 mt-0.5 block">Default: 60s fixed window</span>
+                </div>
+                <div>
+                  <label class="block font-semibold mb-1 text-slate-700 dark:text-slate-300">Config Cache TTL (Seconds)</label>
+                  <input
+                    v-model.number="configForm.rateLimits.configCacheTtlSeconds"
+                    type="number"
+                    min="5"
+                    max="600"
+                    class="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500 font-mono"
+                  />
+                  <span class="text-[10px] text-slate-400 mt-0.5 block">Memory refresh interval (default: 60s)</span>
+                </div>
+                <div class="p-3 rounded-xl bg-indigo-50/60 dark:bg-indigo-950/30 border border-indigo-200/70 dark:border-indigo-800/50 flex flex-col justify-center">
+                  <div class="text-[10px] font-bold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">Live Server Cache</div>
+                  <div class="font-mono font-bold text-slate-900 dark:text-white mt-0.5">
+                    {{ (state.rateLimitCache?.activeBuckets || 0).toLocaleString() }} / {{ (state.rateLimitCache?.maxBuckets || 10000).toLocaleString() }} buckets
+                  </div>
+                  <div class="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                    TTL: {{ state.rateLimitCache?.ttlSeconds || configForm.rateLimits.configCacheTtlSeconds }}s · Bounded RAM
+                  </div>
+                </div>
+              </div>
+
+              <!-- Per-Endpoint Request Thresholds -->
+              <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-1">
+                <div>
+                  <label class="block font-semibold mb-1 text-slate-700 dark:text-slate-300">Presto AI · Free (UID)</label>
+                  <input
+                    v-model.number="configForm.rateLimits.aiFreePerMin"
+                    type="number"
+                    min="1"
+                    max="5000"
+                    class="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500 font-mono"
+                  />
+                  <span class="text-[10px] text-slate-400 mt-0.5 block">Req / window (Default: 10)</span>
+                </div>
+
+                <div>
+                  <label class="block font-semibold mb-1 text-slate-700 dark:text-slate-300">Presto AI · Pro (UID)</label>
+                  <input
+                    v-model.number="configForm.rateLimits.aiProPerMin"
+                    type="number"
+                    min="1"
+                    max="10000"
+                    class="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500 font-mono"
+                  />
+                  <span class="text-[10px] text-slate-400 mt-0.5 block">Req / window (Default: 25)</span>
+                </div>
+
+                <div>
+                  <label class="block font-semibold mb-1 text-slate-700 dark:text-slate-300">Presto AI · IP Burst</label>
+                  <input
+                    v-model.number="configForm.rateLimits.aiIpBurstPerMin"
+                    type="number"
+                    min="1"
+                    max="10000"
+                    class="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500 font-mono"
+                  />
+                  <span class="text-[10px] text-slate-400 mt-0.5 block">Per-IP ceiling (Default: 30)</span>
+                </div>
+
+                <div>
+                  <label class="block font-semibold mb-1 text-slate-700 dark:text-slate-300">Billing &amp; Checkout</label>
+                  <input
+                    v-model.number="configForm.rateLimits.billingPerMin"
+                    type="number"
+                    min="1"
+                    max="5000"
+                    class="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500 font-mono"
+                  />
+                  <span class="text-[10px] text-slate-400 mt-0.5 block">Invoices &amp; verify (Default: 10)</span>
+                </div>
+
+                <div>
+                  <label class="block font-semibold mb-1 text-slate-700 dark:text-slate-300">Payment Webhooks (IP)</label>
+                  <input
+                    v-model.number="configForm.rateLimits.webhookPerMin"
+                    type="number"
+                    min="1"
+                    max="10000"
+                    class="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500 font-mono"
+                  />
+                  <span class="text-[10px] text-slate-400 mt-0.5 block">TallySale callbacks (Default: 60)</span>
+                </div>
+
+                <div>
+                  <label class="block font-semibold mb-1 text-slate-700 dark:text-slate-300">Admin API (UID/IP)</label>
+                  <input
+                    v-model.number="configForm.rateLimits.adminPerMin"
+                    type="number"
+                    min="1"
+                    max="10000"
+                    class="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500 font-mono"
+                  />
+                  <span class="text-[10px] text-slate-400 mt-0.5 block">Admin mutations (Default: 60)</span>
+                </div>
+
+                <div>
+                  <label class="block font-semibold mb-1 text-slate-700 dark:text-slate-300">Auth Proxy (/__/*)</label>
+                  <input
+                    v-model.number="configForm.rateLimits.authProxyPerMin"
+                    type="number"
+                    min="5"
+                    max="20000"
+                    class="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500 font-mono"
+                  />
+                  <span class="text-[10px] text-slate-400 mt-0.5 block">First-party SSO (Default: 100)</span>
+                </div>
+
+                <div>
+                  <label class="block font-semibold mb-1 text-slate-700 dark:text-slate-300">General API Floor (IP)</label>
+                  <input
+                    v-model.number="configForm.rateLimits.generalApiPerMin"
+                    type="number"
+                    min="10"
+                    max="50000"
+                    class="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500 font-mono"
+                  />
+                  <span class="text-[10px] text-slate-400 mt-0.5 block">Profile/config/health (Default: 150)</span>
+                </div>
+              </div>
+            </div>
+
             <!-- Propagate to Existing Users Checkbox -->
             <div class="p-4 bg-amber-50/50 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-800/60 rounded-2xl flex items-start gap-3">
               <input
@@ -1431,6 +1696,21 @@ const exactCreditsInput = ref(50000);
 // Logs Search Query
 const logsSearchQuery = ref('');
 
+const DEFAULT_RATE_LIMITS_FORM = {
+  enabled: true,
+  syncAcrossInstances: true,
+  configCacheTtlSeconds: 60,
+  windowSeconds: 60,
+  aiFreePerMin: 10,
+  aiProPerMin: 25,
+  aiIpBurstPerMin: 30,
+  billingPerMin: 10,
+  webhookPerMin: 60,
+  adminPerMin: 60,
+  authProxyPerMin: 100,
+  generalApiPerMin: 150
+};
+
 // Config Form
 const configForm = ref({
   aiModel: 'gemini-3.8-flash',
@@ -1439,8 +1719,13 @@ const configForm = ref({
   freeMaxPromptLength: 3000,
   proMaxPromptLength: 20000,
   tallySaleInvoiceUrl: 'https://api.tallysale.com',
+  rateLimits: { ...DEFAULT_RATE_LIMITS_FORM },
   applyToExistingFreeUsers: false
 });
+
+function resetRateLimitsToDefaults() {
+  configForm.value.rateLimits = { ...DEFAULT_RATE_LIMITS_FORM };
+}
 
 // Computed Tab Title
 const activeTabName = computed(() => {
@@ -1582,6 +1867,10 @@ async function loadAdminData() {
       proMaxPromptLength: 20000,
       tallySaleInvoiceUrl: 'https://api.tallysale.com',
       ...state.systemConfig,
+      rateLimits: {
+        ...DEFAULT_RATE_LIMITS_FORM,
+        ...(state.systemConfig?.rateLimits || {})
+      },
       applyToExistingFreeUsers: false
     };
   } catch (e) {

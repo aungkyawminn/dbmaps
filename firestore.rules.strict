@@ -1,0 +1,207 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // =========================================================================
+    // STEP 2 HARDENED PRODUCTION RULES (firestore.rules.strict)
+    // =========================================================================
+    // Deploy this file ONLY AFTER Step 1 is confirmed healthy in production:
+    //   1. Cloud Run runtime service account has IAM role: roles/datastore.user
+    //   2. Express server is deployed & Admin Console shows:
+    //      "Firebase Admin SDK (ADC)" active
+    //   3. Promote & deploy:
+    //      cp firestore.rules.strict firestore.rules
+    //      firebase deploy --only firestore:rules --project dbmaps-13772
+    //
+    // Why this is strictly hardened:
+    //   - ALL !isSignedIn() read/write fallbacks are REMOVED from users,
+    //     payment_requests, usage_logs, system, and rate_limits.
+    //   - Express backend writes execute via Firebase Admin SDK (IAM/ADC),
+    //     which bypasses client security rules cleanly.
+    // =========================================================================
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(ownerUid) {
+      return isSignedIn() && request.auth.uid == ownerUid;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        request.auth.token.email == 'aungkyawminn.aya@gmail.com' ||
+        (request.auth.token.keys().hasAny(['admin']) && request.auth.token.admin == true) ||
+        (exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin')
+      );
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isProjectOwner(projectData) {
+      return isSignedIn() && (
+        request.auth.uid == projectData.ownerUid ||
+        request.auth.token.email == projectData.ownerEmail ||
+        isAdmin()
+      );
+    }
+
+    function isProjectCollaborator(projectData) {
+      return isSignedIn() && (
+        'allowedEmails' in projectData &&
+        projectData.allowedEmails is list &&
+        projectData.allowedEmails.hasAny([request.auth.token.email])
+      );
+    }
+
+    function canAccessProject(projectData) {
+      return !('accessMode' in projectData) ||
+             projectData.accessMode == 'public' ||
+             projectData.accessMode == 'password' ||
+             isProjectOwner(projectData) ||
+             isProjectCollaborator(projectData);
+    }
+
+    function canModifyProject(projectData) {
+      return isProjectOwner(projectData) ||
+             (canAccessProject(projectData) &&
+              request.resource.data.ownerUid == projectData.ownerUid &&
+              request.resource.data.ownerEmail == projectData.ownerEmail &&
+              request.resource.data.accessMode == projectData.accessMode &&
+              request.resource.data.sharePassword == projectData.sharePassword &&
+              request.resource.data.allowedEmails == projectData.allowedEmails);
+    }
+
+    // Projects Collection (Strict User Database Isolation & Granular Sharing)
+    match /projects/{projectId} {
+      allow get: if canAccessProject(resource.data);
+
+      allow list: if isSignedIn() && (
+        request.auth.uid == resource.data.ownerUid ||
+        isProjectCollaborator(resource.data) ||
+        isAdmin()
+      );
+
+      allow create: if isSignedIn() && (
+        request.resource.data.ownerUid == request.auth.uid ||
+        isAdmin()
+      );
+
+      allow update: if canModifyProject(resource.data);
+
+      allow delete: if (isSignedIn() && (
+        request.auth.uid == resource.data.ownerUid ||
+        isAdmin()
+      )) || resource.data.ownerUid == 'guest' || !('ownerUid' in resource.data);
+    }
+
+    // User Settings & Folders Collection
+    match /user_settings/{userId} {
+      allow read, write, delete: if isSignedIn() && (request.auth.uid == userId || isAdmin());
+    }
+
+    // Published Dictionaries Collection (Atomic +1 view increment guard)
+    match /published_dictionaries/{dictionaryId} {
+      allow get, list: if true;
+      allow create: if isValidId(dictionaryId) && (isSignedIn() || isAdmin());
+      allow update: if isValidId(dictionaryId) && (
+        isAdmin() ||
+        (isSignedIn() && (request.auth.uid == resource.data.authorUid || request.auth.token.email == resource.data.authorEmail)) ||
+        (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['views']) &&
+         request.resource.data.views is int &&
+         request.resource.data.views == resource.data.get('views', 0) + 1)
+      );
+      allow delete: if isValidId(dictionaryId) && isSignedIn() && (
+        isAdmin() ||
+        request.auth.uid == resource.data.authorUid ||
+        request.auth.token.email == resource.data.authorEmail
+      );
+    }
+
+    // Marketplace Database Templates & Community Submissions (Atomic +1 clone counter guard)
+    match /marketplace_templates/{templateId} {
+      allow get, list: if true;
+      allow create: if isValidId(templateId) && (isSignedIn() || isAdmin());
+      allow update: if isValidId(templateId) && (
+        isAdmin() ||
+        (isSignedIn() && (request.auth.uid == resource.data.authorUid || request.auth.token.email == resource.data.authorEmail)) ||
+        (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['clonesCount', 'updatedAt']) &&
+         request.resource.data.clonesCount is int &&
+         request.resource.data.clonesCount == resource.data.get('clonesCount', 0) + 1)
+      );
+      allow delete: if isValidId(templateId) && isSignedIn() && (
+        isAdmin() ||
+        request.auth.uid == resource.data.authorUid ||
+        request.auth.token.email == resource.data.authorEmail
+      );
+    }
+
+    // Users Collection (Strict Server-Managed via Admin SDK; clients can only read their own doc)
+    match /users/{userId} {
+      allow get: if isOwner(userId) || isAdmin();
+      allow list: if isAdmin();
+      allow write: if isAdmin();
+    }
+
+    // Payment Requests Collection (Strict Server-Managed via Admin SDK; clients read own records only)
+    match /payment_requests/{requestId} {
+      allow get, list: if isSignedIn() && (request.auth.uid == resource.data.userId || isAdmin());
+      allow write: if isAdmin();
+    }
+
+    // Usage Logs Collection (Strict Server-Only Audit Trail via Admin SDK)
+    match /usage_logs/{logId} {
+      allow get, list: if isSignedIn() && (request.auth.uid == resource.data.userId || isAdmin());
+      allow write: if false;
+    }
+
+    // System Configuration (Public read for non-sensitive UI quotas; Admin/Server-only writes)
+    match /system/{configId} {
+      allow get: if true;
+      allow list: if isAdmin();
+      allow write: if isAdmin();
+    }
+
+    // Distributed Rate-Limit Buckets (Strictly Server-Managed via Admin SDK; zero client writes)
+    match /rate_limits/{bucketId} {
+      allow get, list: if isAdmin();
+      allow create, update, delete: if false;
+    }
+
+    // Live Rooms & Presence Subcollection (ID-hardened, preserves guest & collaborator presence)
+    match /rooms/{roomId} {
+      allow get: if isValidId(roomId);
+      allow list: if true;
+      allow write: if isValidId(roomId);
+      match /presence/{sessionId} {
+        allow get, write, delete: if isValidId(roomId) && isValidId(sessionId);
+        allow list: if isValidId(roomId);
+      }
+    }
+
+    // Issue Reports & Community Bug Tracker (Atomic +1 upvote guard)
+    match /issues/{issueId} {
+      allow get, list: if true;
+      allow create: if isValidId(issueId) && isSignedIn() && (
+        request.resource.data.authorUid == request.auth.uid ||
+        isAdmin()
+      );
+      allow update: if isValidId(issueId) && (
+        isAdmin() ||
+        (isSignedIn() && request.auth.uid == resource.data.authorUid) ||
+        (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['votes', 'updatedAt']) &&
+         request.resource.data.votes is int &&
+         request.resource.data.votes == resource.data.get('votes', 0) + 1)
+      );
+      allow delete: if isValidId(issueId) && (isAdmin() || (isSignedIn() && request.auth.uid == resource.data.authorUid));
+    }
+
+    // Default Deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

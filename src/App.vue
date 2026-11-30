@@ -149,7 +149,7 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onUnmounted } from 'vue';
+import { ref, computed, watch, onMounted, onUnmounted } from 'vue';
 import { 
   state, 
   fetchUserProfile, 
@@ -157,6 +157,7 @@ import {
   verifyTallySalePayment, 
   loadSharedSchemaFromUrl, 
   isUpgradeCreditsEnabled, 
+  isAuthResolved,
   finishInitialLoading,
   finishStudioLoading,
   waitForStudioDataReady,
@@ -266,16 +267,33 @@ onMounted(async () => {
   const schemaParam = urlParams.get('schema') || urlParams.get('project') || urlParams.get('share');
   const isAppQuery = urlParams.get('app') === '1' || urlParams.get('studio') === '1';
 
-  // Handle AYA PGW payment callback
+  // Handle AYA PGW payment callback (wait for Firebase auth restore first to avoid race condition)
   if (pgwPayload && pgwCheckSum && pgwMerchOrderId) {
     try {
-      await verifyTallySalePayment({
+      if (!isAuthResolved.value) {
+        await new Promise((resolve) => {
+          const timeoutId = setTimeout(() => {
+            stopWatch();
+            resolve();
+          }, 5000);
+          const stopWatch = watch(isAuthResolved, (ready) => {
+            if (ready) {
+              clearTimeout(timeoutId);
+              stopWatch();
+              resolve();
+            }
+          });
+        });
+      }
+      const verifyResult = await verifyTallySalePayment({
         payload: pgwPayload,
         checkSum: pgwCheckSum,
         merchOrderId: pgwMerchOrderId
       });
-      showPaymentSuccessModal.value = true;
-      await fetchUserProfile();
+      if (verifyResult?.paid) {
+        showPaymentSuccessModal.value = true;
+        await fetchUserProfile();
+      }
       window.history.replaceState(null, '', window.location.pathname);
     } catch (e) {
       console.warn('PGW callback verification error:', e);

@@ -38,6 +38,16 @@ service cloud.firestore {
         && data.tables is list && data.tables.size() <= 500;
     }
 
+    function isValidRateLimitBucket(data) {
+      return data.keys().hasAll(['policy', 'windowId', 'count', 'expiresAt', 'updatedAt'])
+        && data.keys().hasOnly(['policy', 'windowId', 'count', 'expiresAt', 'updatedAt'])
+        && data.policy is string && data.policy.size() > 0 && data.policy.size() <= 40
+        && data.windowId is int && data.windowId >= 0
+        && data.count is int && data.count >= 0 && data.count <= 1000000
+        && data.expiresAt is string && data.expiresAt.size() <= 40
+        && data.updatedAt is string && data.updatedAt.size() <= 40;
+    }
+
     function isProjectOwner(projectData) {
       return isSignedIn() && (
         request.auth.uid == projectData.ownerUid ||
@@ -105,32 +115,36 @@ service cloud.firestore {
       allow read, write, delete: if isSignedIn() && (request.auth.uid == userId || isAdmin());
     }
 
-    // Published Dictionaries Collection
+    // Published Dictionaries Collection (Atomic +1 view increment guard, backward compatible with legacy docs)
     match /published_dictionaries/{dictionaryId} {
       allow get, list: if true;
-      allow create: if isSignedIn() || isAdmin();
-      allow update: if (
+      allow create: if isValidId(dictionaryId) && (isSignedIn() || isAdmin());
+      allow update: if isValidId(dictionaryId) && (
         isAdmin() ||
         (isSignedIn() && (request.auth.uid == resource.data.authorUid || request.auth.token.email == resource.data.authorEmail)) ||
-        (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['views']))
+        (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['views']) &&
+         request.resource.data.views is int &&
+         request.resource.data.views == resource.data.get('views', 0) + 1)
       );
-      allow delete: if isSignedIn() && (
+      allow delete: if isValidId(dictionaryId) && isSignedIn() && (
         isAdmin() ||
         request.auth.uid == resource.data.authorUid ||
         request.auth.token.email == resource.data.authorEmail
       );
     }
 
-    // Marketplace Database Templates & Community Submissions
+    // Marketplace Database Templates & Community Submissions (Atomic +1 clone counter guard)
     match /marketplace_templates/{templateId} {
       allow get, list: if true;
-      allow create: if isSignedIn() || isAdmin();
-      allow update: if (
+      allow create: if isValidId(templateId) && (isSignedIn() || isAdmin());
+      allow update: if isValidId(templateId) && (
         isAdmin() ||
         (isSignedIn() && (request.auth.uid == resource.data.authorUid || request.auth.token.email == resource.data.authorEmail)) ||
-        (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['clonesCount', 'updatedAt']))
+        (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['clonesCount', 'updatedAt']) &&
+         request.resource.data.clonesCount is int &&
+         request.resource.data.clonesCount == resource.data.get('clonesCount', 0) + 1)
       );
-      allow delete: if isSignedIn() && (
+      allow delete: if isValidId(templateId) && isSignedIn() && (
         isAdmin() ||
         request.auth.uid == resource.data.authorUid ||
         request.auth.token.email == resource.data.authorEmail
@@ -156,34 +170,46 @@ service cloud.firestore {
       allow write: if !isSignedIn() || isAdmin();
     }
 
-    // System Configuration
+    // System Configuration (AI Model, Quotas & Rate-Limit Settings)
     match /system/{configId} {
       allow read: if true;
       allow write: if !isSignedIn() || isAdmin();
     }
 
-    // Live Rooms & Presence Subcollection
+    // Distributed Rate-Limit Buckets (Server-managed & Admin observable; blocked from signed-in user tampering)
+    match /rate_limits/{bucketId} {
+      allow get: if isValidId(bucketId) && (!isSignedIn() || isAdmin());
+      allow list: if isAdmin();
+      allow create, update: if isValidId(bucketId) && (!isSignedIn() || isAdmin()) && isValidRateLimitBucket(request.resource.data);
+      allow delete: if isValidId(bucketId) && (!isSignedIn() || isAdmin());
+    }
+
+    // Live Rooms & Presence Subcollection (ID-hardened, preserves guest & collaborator presence)
     match /rooms/{roomId} {
-      allow get, list: if true;
-      allow write: if true;
+      allow get: if isValidId(roomId);
+      allow list: if true;
+      allow write: if isValidId(roomId);
       match /presence/{sessionId} {
-        allow get, list, write, delete: if true;
+        allow get, write, delete: if isValidId(roomId) && isValidId(sessionId);
+        allow list: if isValidId(roomId);
       }
     }
 
-    // Issue Reports & Community Bug Tracker
+    // Issue Reports & Community Bug Tracker (Atomic +1 upvote guard)
     match /issues/{issueId} {
       allow get, list: if true;
-      allow create: if isSignedIn() && (
+      allow create: if isValidId(issueId) && isSignedIn() && (
         request.resource.data.authorUid == request.auth.uid ||
         isAdmin()
       );
-      allow update: if (
+      allow update: if isValidId(issueId) && (
         isAdmin() ||
         (isSignedIn() && request.auth.uid == resource.data.authorUid) ||
-        (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['votes', 'updatedAt']))
+        (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['votes', 'updatedAt']) &&
+         request.resource.data.votes is int &&
+         request.resource.data.votes == resource.data.get('votes', 0) + 1)
       );
-      allow delete: if isAdmin() || (isSignedIn() && request.auth.uid == resource.data.authorUid);
+      allow delete: if isValidId(issueId) && (isAdmin() || (isSignedIn() && request.auth.uid == resource.data.authorUid));
     }
 
     // Default Deny
