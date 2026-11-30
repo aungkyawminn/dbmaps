@@ -1,37 +1,57 @@
 # dbmaps — Modern Database Architecture & Schema Studio
 
-> **Version**: 1.0.0  
+> **Version**: 1.7.0  
 > **Brand**: dbmaps  
-> **Repository Name**: dbmaps  
-> **Architecture**: Vue 3 (Composition API) + Express (Node.js) + Tailwind CSS + Firebase Firestore  
-> **Live Routes**: `/` (Home & Features Landing), `/app` (Studio Workspace), `/privacy-policy`, `/terms-of-service`, `/dictionary` (Standalone Published Data Dictionary)
+> **Production Domain**: `https://dbmaps.app`  
+> **Architecture**: Vue 3 (Composition API, Pure JS) + Express 5 (`server.js` + `serverFirebase.js`) + Tailwind CSS v4 + Cloud Firestore (Firebase Admin SDK + Web SDK)  
+> **Live Routes**: `/` (Home & Showcase), `/app` (ERD Studio), `/marketplace` (Schema Marketplace), `/changelog` (Releases & Issue Tracker), `/admin` (Admin Control Center), `/learn-dbml` (DBML Guide), `/privacy-policy`, `/terms-of-service`, `/dictionary?dbdictionary=<id>` (Published Data Dictionary)
+
+> **For AI Agents**: Start with [`AGENTS.md`](./AGENTS.md) for non-negotiable engineering invariants, then use this document and [`PROD_DEPLOY.md`](./PROD_DEPLOY.md) as detailed references.
 
 ---
 
 ## 🤖 AI Agent Quick Context & Metadata
 
-This section provides structured, machine-readable context for AI coding agents (Gemini, Claude, GPT, Antigravity) working on or integrating with the `dbmaps` codebase.
-
 ```json
 {
   "system": "dbmaps",
-  "archetype": "Database Schema Designer & Entity Relationship Studio",
+  "version": "1.7.0",
+  "production_url": "https://dbmaps.app",
+  "archetype": "Collaborative Database Schema Designer, Marketplace & Presto AI Consultant",
   "frontend": {
-    "framework": "Vue 3",
+    "framework": "Vue 3 (Pure JavaScript ES Modules)",
     "script_setup": true,
     "state_store": "src/stores/schemaStore.js",
     "styling": "Tailwind CSS v4",
     "editor": "CodeMirror 6 (@codemirror/state, @codemirror/view)",
     "icons": "lucide-vue-next",
-    "brand_icons": "/public/icons/*.svg"
+    "brand_icons": "/public/icons/*.svg",
+    "app_check": "Firebase App Check (ReCaptchaV3Provider, monitor-first, 1.5s fail-open cap)"
   },
   "backend": {
-    "runtime": "Node.js (ESM)",
+    "runtime": "Node.js 20+ (ESM)",
     "server": "server.js",
+    "firebase_adapter": "serverFirebase.js (firebase-admin ADC + local verifyIdToken + Step 1 fallback)",
     "port": 3000,
     "gemini_sdk": "@google/genai",
-    "gemini_model": "gemini-2.5-flash",
-    "database": "Firebase Firestore"
+    "gemini_models": [
+      "gemini-3.8-flash",
+      "gemini-4-argon",
+      "gemini-3.1-pro-preview",
+      "gemini-3.1-flash-lite",
+      "gemini-2.5-flash",
+      "gemini-2.5-pro"
+    ],
+    "rate_limiting": "0ms in-memory bounded buckets + Firestore-persisted system/config.rateLimits + optional async multi-instance sync",
+    "auth_proxy": "/__/auth/* & /__/firebase/* -> https://dbmaps-13772.firebaseapp.com"
+  },
+  "firebase": {
+    "project_id": "dbmaps-13772",
+    "ownership": "user-owned GCP project",
+    "firestore_database_id": "ai-studio-databaseschemade-873ae683-0972-4af0-b9fb-22741040f306",
+    "root_superadmin": "aungkyawminn.aya@gmail.com",
+    "rules_live": "firestore.rules (Step 1 compatible + atomic counters + isValidId)",
+    "rules_strict_staged": "firestore.rules.strict (Step 2 strict server-only writes)"
   },
   "supported_dialects": [
     "postgres",
@@ -39,14 +59,19 @@ This section provides structured, machine-readable context for AI coding agents 
     "sqlite",
     "mssql",
     "mariadb",
+    "snowflake",
     "dbml"
   ],
   "routing_modes": {
     "/": "LandingPage.vue (Home & Interactive Showcase)",
-    "/app": "Studio Workspace (Canvas, CodeEditor, Sidebar, Navbar)",
+    "/app": "Studio Workspace (Canvas, CodeEditor, Sidebar, PrestoAgentPanel, Navbar)",
+    "/marketplace": "MarketplacePage.vue (System & Community Schema Blueprints)",
+    "/changelog": "ChangelogPage.vue (Release Timeline & Community Issue Tracker)",
+    "/admin": "AdminPage.vue (Users, Roles, Billing, AI Config, Rate Limits, Security Runtime Status)",
+    "/learn-dbml": "LearnDbmlPage.vue (Interactive DBML Syntax Guide & Holistics Attribution)",
     "/privacy-policy": "LegalPage.vue (Privacy Policy)",
     "/terms-of-service": "LegalPage.vue (Terms of Service)",
-    "?dictionary=<id>": "PublishedDictionaryView.vue (Standalone Data Dictionary)"
+    "?dbdictionary=<id>": "PublishedDictionaryView.vue (Standalone Read-Only Data Dictionary)"
   }
 }
 ```
@@ -55,114 +80,40 @@ This section provides structured, machine-readable context for AI coding agents 
 
 ## 🧭 System Overview & Core Philosophy
 
-**dbmaps** is a professional, high-performance database schema visualization, design, and documentation platform. It blends a reactive visual Entity Relationship Diagram (ERD) canvas with a live bidirectional DBML v2 / SQL code editor and an AI-driven schema architect (**Presto AI**).
+**dbmaps** is a real-time collaborative database schema visualization, DBML/SQL engineering, and AI architecture platform.
 
 Key pillars:
-1. **Zero-Lag Visual Canvas**: Smooth panning, zooming (10% to 250%), interactive table dragging, relationship routing with bezier or straight connectors, and topological crossing minimization.
-2. **True Bidirectional Synchronization**: Code changes in the editor reflect instantly on the canvas; visual table edits, additions, and connection drawing synchronize seamlessly back to DBML.
-3. **Enterprise Privacy & Security**: Server-side proxying for Gemini AI keys (`server.js`), full client-side parsing resilience, and zero leakage of database design data.
-4. **Export & Portability**: Generates production-ready DDL scripts for PostgreSQL, MySQL, SQLite, and SQL Server, high-resolution SVG/PNG diagram exports, and comprehensive HTML data dictionaries.
+1. **Zero-Lag Visual Canvas**: Infinite pan/zoom (10%–250%), color-coded table cards, bezier/orthogonal cardinality connectors (`1:1`, `N:1`, `N:M`, plus optional/nullable `>?`, `-?`, `<>?`), topological auto-layout, and draggable minimap.
+2. **True Bidirectional Sync**: CodeMirror 6 DBML v2 editor and visual canvas stay continuously synchronized with fault-tolerant in-house parsing (`dbmlParser.js`) and PK/FK normalization (`normalizeTableKeys`).
+3. **Non-Destructive Presto AI Consultant**: Persistent left-sidebar conversational AI Database Architect (`PrestoAgentPanel.vue`) with automatic empty-vs-populated context detection, architectural insights (`consultantNotes`), and explicit **Approve & Apply** / **Discard** Proposal Cards that never delete untouched tables.
+4. **Production Security & Performance**: Server-side `@google/genai` metering, Firebase Admin SDK (ADC + `<1ms` local JWT verification), first-party `/__/auth/*` reverse proxy (bypassing regional ISP blocks on `*.firebaseapp.com`), live-configurable in-memory rate limiting, monitor-first reCAPTCHA v3 App Check, and atomic Firestore security rules.
 
 ---
 
-## 💎 Features & Functions Catalog
+## 💎 Core Features Catalog
 
-### 1. Visual ERD Canvas (`src/components/Canvas.vue`, `TableCard.vue`, `RelationshipLine.vue`)
-- **Table Cards**:
-  - Color-coded headers with custom palette selection (Indigo, Emerald, Violet, Amber, Rose, Cyan, Slate).
-  - Primary key (`PK`), Foreign key (`FK`), Unique (`UQ`), and Index badges.
-  - In-place editing of table names, column names, data types, and default values.
-  - Column note tooltips and inline table documentation notes.
-  - Delete, clone, and jump-to-code quick actions.
-- **Relationship Connectors**:
-  - Drag-and-drop foreign key line drawing from column connector pins.
-  - Cardinality indicators: One-to-One (`1 - 1`), One-to-Many (`1 - <`), and Many-to-Many (`< - >`).
-  - Cascading rules display (`ON DELETE CASCADE`, `ON UPDATE RESTRICT`).
-  - Interactive deletion and editing of foreign key references.
-- **Canvas Viewport Tools**:
-  - Infinite virtual grid with dot matrix pattern.
-  - Fit-to-screen (`Zoom to Fit`) with automated bounding-box calculation.
-  - Auto-layout engine using layer-based topological sorting to minimize relationship line crossings.
-  - Interactive Minimap with draggable viewport rectangle.
+### 1. Visual ERD Canvas & Academic HD Exporter (`Canvas.vue`, `TableCard.vue`, `RelationshipLine.vue`, `ExportModal.vue`)
+- Draggable color-coded table cards (`[headercolor: #...]`), `PK`/`FK`/`UQ`/Index badges, inline editing, and multi-database folder clusters with drag-and-drop reordering (`Sidebar.vue`, `NewFolderModal.vue`).
+- Publication-ready exports: **1x/2x/3x HD PNG & JPG**, **Vector SVG**, **Academic A4/Letter PDF** with optional Academic Report Header Banner, **Copy Image to Clipboard**, and multi-dialect SQL DDL + DBML v2 export.
 
-### 2. Bidirectional Code Editor (`src/components/CodeEditor.vue`)
-- **CodeMirror 6 Engine**:
-  - Custom syntax highlighter for DBML (tables, columns, settings, relationships, notes).
-  - Real-time linting, line numbers, bracket matching, and fold gutters.
-  - Full debounce synchronization with the store (`syncCodeToVisual` and `syncVisualToCode`).
-  - Dark/light mode dynamic theme switching.
+### 2. Custom Zero-Dependency DBML v2 & SQL Engine (`dbmlParser.js`, `dbmlCodeMirror.js`, `sqlImporter.js`)
+- In-house, fault-tolerant DBML v2 parser, validator (`validateDBML`), generator (`generateDBML`), and CodeMirror 6 `StreamLanguage` highlighter (no `@dbml/*` packages).
+- Supports triple-quoted multiline `'''...'''` notes (including JSON/Markdown), `Enum`, `Project`, `TableGroup`, `indexes`, inline and standalone `Ref` with nullable cardinality (`>?`, `-?`, `<>?`), and official Holistics attribution (`/learn-dbml`).
+- Automatic SQL DDL dialect detection and import for PostgreSQL, MySQL, SQLite, MS SQL Server, MariaDB, and Snowflake.
 
-### 3. Presto AI Schema Assistant (`src/components/AiGenModal.vue`, `server.js`)
-- **Prompt to Production Schema**:
-  - Generates comprehensive normalized database architectures from plain English prompts (e.g. *"Multi-tenant B2B SaaS billing engine with Stripe subscriptions, metered usage, and invoice audit trails"*).
-  - Generates tables, primary keys, foreign key constraints, indexes, timestamps, and column documentation notes.
-- **Refactoring & Schema Extension**:
-  - Supports `New Schema` mode (fresh generation) and `Extend Existing` mode (appends non-destructive tables and relations).
-- **Authentication & Onboarding Gate**:
-  - Available exclusively to registered, signed-in users (Google SSO) to drive platform onboarding.
-  - Guests clicking Presto AI from the navbar or landing page are prompted to sign in with Google to claim their 50,000 free monthly AI credits.
-  - The redundant credit display has been removed from the top navigation bar and centralized neatly inside the AI Generator modal.
-- **Backend Architecture & Metering**:
-  - Secured via `/api/generate-schema` on `server.js` using `@google/genai` (`gemini-2.5-flash`) with server-side authentication validation.
-  - Client sends prompt and dialect; server maintains secret `GEMINI_API_KEY` and enforces structured JSON generation schema.
-  - Tier-based quota system (Free tier: 50,000 credits/month; Pro tier: 500,000 credits/month).
+### 3. Presto AI Consultant & Credit Metering (`PrestoAgentPanel.vue`, `AiGenModal.vue`, `server.js`)
+- Docked in Left Sidebar (`Presto AI` tab) with multi-turn `conversationHistory`, automatic `new` vs `existing` diagram sensing, non-destructive smart merge, and `429` countdown recovery that preserves typed prompts.
+- Gated behind authenticated Google SSO (`requireAuth` on `/api/generate-schema`), metered by `rawTokens × MODEL_RATES[model].creditMultiplier` (Free tier: `50,000` credits/month; Pro tier: `1,000,000` credits/month), and logged to `usage_logs`.
 
-### 4. Multi-Dialect SQL & Custom DBML Engine (`src/utils/sqlImporter.js`, `src/utils/dbmlParser.js`, `src/utils/dbmlCodeMirror.js`)
-- **Custom Client-Side DBML Engine (Zero External `@dbml/*` Dependencies)**:
-  - **No `@dbml/*` packages**: Rather than relying on heavy external NPM packages (like `@dbml/core` or `@dbml/cli` from dbdocs/dbdiagram), `dbmaps` implements an in-house, zero-dependency client-side DBML parser, validator, and generator.
-  - **Fault-Tolerant & Real-Time**: External AST packages often throw fatal exceptions on half-typed lines. The custom parser is resilient to incomplete states, typing pauses, and incremental changes during live canvas and code editing.
-  - **Syntax Coverage**: Full support for DBML v2 constructs including:
-    - Tables (`Table users as u { ... }`) and schemas (`public.orders`).
-    - Columns, data types, and attribute settings (`[pk, increment, unique, not null, default: ...], note: '...'`).
-    - References & Relationships: standalone `Ref: orders.user_id > users.id [delete: cascade]`, inline `[ref: > users.id]`, and cardinality symbols (`>` for 1:N, `-` for 1:1, `<>` for N:M).
-    - Multi-line triple-quote documentation notes (`note: '''...'''`).
-    - Graceful parsing of `Project`, `TableGroup`, `Enum`, and `indexes` blocks.
-  - **CodeMirror 6 Custom Language Mode (`src/utils/dbmlCodeMirror.js`)**:
-    - Custom `StreamLanguage` tokenizer providing syntax highlighting for DBML keywords, identifiers, types, relationship operators, and comments (`//`, `#`) across both dark and light themes.
-  - **Interactive Validator (`validateDBML`)**:
-    - Line-by-line linting and diagnostics that check for unmatched braces (`{}`), brackets (`[]`), unclosed strings, or orphaned table references with instant line markers.
-  - **Attribution & Standard Credit to Holistics**:
-    - DBML (Database Markup Language) was originally created and open-sourced by **Holistics** (the team behind [dbdiagram.io](https://dbdiagram.io) and [dbdocs.io](https://dbdocs.io)). `dbmaps` honors and attributes Holistics for creating this standard.
-    - Dedicated interactive guide: `/learn-dbml` (`src/components/LearnDbmlPage.vue`) with a 5-minute interactive syntax guide, live playground snippets, and side-by-side SQL comparison.
-- **SQL Importer**:
-  - Automatic dialect detection analyzing syntax signatures (`SERIAL`, `AUTO_INCREMENT`, `IDENTITY`, `DATETIME`, backticks, square brackets, DBML keywords).
-  - Robust tokenizer handling multi-line comments, inline comments (`--`, `/* */`), table constraints, and foreign key references.
-- **Multi-Dialect Exporter**:
-  - **PostgreSQL**: `CREATE TABLE`, `SERIAL` / `BIGSERIAL`, `UUID`, `VARCHAR`, `TIMESTAMP WITH TIME ZONE`, explicit `CONSTRAINT fk_... FOREIGN KEY`.
-  - **MySQL**: `CREATE TABLE`, `AUTO_INCREMENT`, `ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`, backtick identifiers, table and column comments.
-  - **SQLite**: Portable embedded syntax, `INTEGER PRIMARY KEY AUTOINCREMENT`, inline foreign keys.
-  - **MS SQL Server**: `IDENTITY(1,1)`, bracketed identifiers `[dbo].[Table]`, clustered primary keys.
-  - **DBML v2**: Clean, human-readable Database Markup Language export.
+### 4. Schema Marketplace, Data Dictionary & Changelog (`MarketplacePage.vue`, `DocsModal.vue`, `PublishedDictionaryView.vue`, `ChangelogPage.vue`)
+- 12+ verified `dbmaps System` blueprints + community publishing, one-click cloning (session-deduplicated atomic `+1` `clonesCount`), and Admin moderation.
+- Searchable Data Dictionary with Markdown notes, standalone HTML export, and optional password-protected shareable links (`published_dictionaries`).
+- Public Release Timeline & Community Issue Tracker (`/changelog`) with session-deduplicated upvotes (`issues`).
 
-### 5. Interactive Data Dictionary (`src/components/DocsModal.vue`, `PublishedDictionaryView.vue`)
-- **Comprehensive Documentation Engine**:
-  - Automatically compiles all tables, columns, constraints, data types, and documentation notes into a searchable data dictionary.
-  - Full-text search and table-of-contents navigation.
-  - Generates standalone, self-contained HTML reports with embedded styles for offline sharing.
-  - **Standalone Published Web View**: Shareable read-only link (`/dictionary?dictionary=<project-id>`) that renders directly for stakeholders without requiring an account or studio editing permissions.
-
-### 6. Cloud Collaboration & Persistence (`src/stores/schemaStore.js`, `src/firebase.js`)
-- **Firebase Firestore Integration**:
-  - Real-time schema synchronization.
-  - Google SSO authentication and frictionless guest mode.
-  - Project hierarchy: multi-project workspace, folder categorization, project cloning, and soft deletion.
-  - Project sharing with customizable permission levels (Read-Only vs. Editor).
-- **Version Snapshotting (`src/components/VersionModal.vue`)**:
-  - Instant point-in-time schema snapshots.
-  - Compare historical versions and revert to previous states with one click.
-
-### 7. Commercial Tiers & Payment Gateway (`src/components/BillingModal.vue`, `server.js`)
-- **Tiers**:
-  - **Free Tier**: Up to 3 active projects, 5 Presto AI schema generations/month, full SQL/DBML export.
-  - **Pro Tier ($19/mo or 25,000 MMK)**: Unlimited projects, 200 AI generations/month, high-res PNG/SVG export, data dictionary publishing, priority cloud sync.
-  - **Team Tier ($49/mo)**: Real-time team collaboration, unlimited AI generations, shared organization workspaces.
-- **Payment Processing**:
-  - Integrated with **AYA Pay PGW (Payment Gateway)** and **TallySale** for Southeast Asia / Myanmar and global billing.
-  - Secure webhook callbacks, HMAC-SHA256 checksum verification, and instant tier unlocking upon payment confirmation.
-
-### 8. Legal, Privacy & Terms (`src/components/LegalPage.vue`)
-- **Privacy Policy (`/privacy-policy`)**: Complete GDPR & CCPA-compliant privacy policy outlining data collection, encryption in transit and at rest, and AI processing boundaries.
-- **Terms of Service (`/terms-of-service`)**: Clear terms affirming that **users retain 100% intellectual property ownership** over all schemas, DDL scripts, and database models designed in dbmaps.
+### 5. Cloud Collaboration, Billing & Admin Control Center (`AdminPage.vue`, `AdminDashboardModal.vue`, `BillingModal.vue`)
+- Real-time Firestore `onSnapshot` sync, visibility-aware 15s presence heartbeats (`rooms/{roomId}/presence/{sessionId}`), 800ms direct-sync coalescing, granular sharing (`public`, `password`, `restricted` email allowlist), Copy-on-Write sample project forking, and version snapshots (`VersionModal.vue`).
+- TallySale / AYA Pay PGW invoicing, HMAC-SHA256 webhooks, upstream-verified payment callback checks, and auth-restoration-safe PGW redirect handling (`App.vue`).
+- Admin Control Center (`/admin`): User Management & Role Promotion (`user`/`admin`), Billing Approvals & Token Cost Analytics, Dynamic AI Model & Quota Switching, **Rate Limiting & Abuse Protection** live configuration, and read-only **Security Runtime Status** (Firestore driver, JWT verifier, App Check status).
 
 ---
 
@@ -170,96 +121,62 @@ Key pillars:
 
 ```text
 dbmaps/
-├── public/
-│   ├── favicon.svg             # Official dbmaps vector emblem
-│   └── icons/                  # High-resolution database brand vectors
-│       ├── postgresql.svg      # Official PostgreSQL Slonik elephant
-│       ├── mysql.svg           # Official MySQL Sakila dolphin
-│       ├── sqlite.svg          # Official SQLite emblem
-│       ├── mssql.svg           # Official Microsoft SQL Server emblem
-│       ├── mariadb.svg         # Official MariaDB seal
-│       └── dbml.svg            # Custom DBML v2 vector insignia
-├── src/
-│   ├── App.vue                 # Top-level route dispatcher (Home vs Studio vs Legal vs Docs)
-│   ├── main.js                 # Vue 3 application bootstrapper
-│   ├── firebase.js             # Firebase client SDK initialization & Firestore instance
-│   ├── index.css               # Tailwind CSS v4 entrypoint
-│   ├── components/
-│   │   ├── LandingPage.vue     # Official Home Page & Feature Showcase (/)
-│   │   ├── Navbar.vue          # Studio workspace navigation & tool actions (/app)
-│   │   ├── Sidebar.vue         # Left drawer: Project list, folders, tables, relations, dialect
-│   │   ├── Canvas.vue          # Interactive visual ERD canvas (pan, zoom, grid, connectors)
-│   │   ├── TableCard.vue       # Draggable visual table node with field rows & connector pins
-│   │   ├── RelationshipLine.vue# SVG bezier connector linking foreign keys
-│   │   ├── CodeEditor.vue      # Split-screen CodeMirror 6 DBML editor
-│   │   ├── Minimap.vue         # Draggable overview minimap
-│   │   ├── AiGenModal.vue      # Presto AI prompt-to-schema modal
-│   │   ├── ExportModal.vue     # Multi-format export dialog (SQL, DBML, PNG, SVG)
-│   │   ├── ImportModal.vue     # SQL / DBML script import & sample loader
-│   │   ├── DocsModal.vue       # Interactive Data Dictionary viewer & HTML exporter
-│   │   ├── PublishedDictionaryView.vue # Standalone read-only data dictionary route
-│   │   ├── BillingModal.vue    # Commercial tiers, TallySale & AYA PGW checkout
-│   │   ├── ShareModal.vue      # Project collaboration link sharing & permissions
-│   │   ├── VersionModal.vue    # Schema version snapshotting & rollback
-│   │   ├── LegalPage.vue       # Privacy Policy & Terms of Service view
-│   │   ├── LearnDbmlPage.vue   # Learn DBML guide, cheatsheet & Holistics attribution (/learn-dbml)
-│   │   ├── LoadingScreen.vue   # Initial application loading & asset pre-fetch overlay
-│   │   └── ToastContainer.vue  # Global feedback notification toasts
-│   ├── stores/
-│   │   └── schemaStore.js      # Central reactive store: projects, tables, lines, user, routes
-│   └── utils/
-│       ├── dbmlParser.js       # DBML syntax parser, validator & AST generator
-│       ├── dbmlCodeMirror.js   # CodeMirror 6 custom DBML syntax highlighter mode
-│       ├── sqlImporter.js      # SQL DDL dialect detection, tokenizer & importer
-│       └── sampleSchemas.js    # Pre-built reference schemas (E-Commerce, SaaS, Social, Blog)
-├── server.js                   # Node.js Express server: Gemini AI proxy, AYA PGW, static files
-├── package.json                # Dependencies, npm scripts & build configuration
-├── vite.config.ts              # Vite + Vue + Tailwind build configuration
-├── firestore.rules             # Cloud Firestore security rules
-└── metadata.json               # Google AI Studio application metadata
+├── AGENTS.md                   # Primary AI agent onboarding & invariants brief (read first)
+├── dbmaps.md                   # Complete architecture & feature reference manual (this file)
+├── PROD_DEPLOY.md              # Mermaid deployment diagrams, route/security tables & Step 1-3 hardening runbook
+├── CHANGELOG.md                # Release history (v1.0.0 – v1.7.0)
+├── DEVELOPMENT_ACTIVITIES.md   # Complete Day-0 to present conversation & engineering log
+├── DEPLOYMENT_GUIDE.md         # Self-hosted Debian VPS (Nginx + PM2 + Certbot) guide
+├── ROADMAP.md                  # Product strategy & marketplace roadmap
+├── AI_CREDIT_ANALYSIS.md       # Unit economics for 50,000 free AI credits
+├── server.js                   # Express 5 server: AI proxy, rate limiter, billing/webhooks, /__* auth proxy
+├── serverFirebase.js           # Firebase Admin SDK adapter (ADC Firestore, local verifyIdToken, App Check)
+├── firebase-applet-config.json # Firebase client config (project dbmaps-13772 + named Firestore DB ID)
+├── firebase-blueprint.json     # Authoritative Firestore collection & entity JSON schema
+├── firestore.rules             # Active Step-1 Firestore rules (atomic counters, isValidId, RBAC)
+├── firestore.rules.strict      # Ready-to-promote Step-2 strict rules (zero !isSignedIn() server fallbacks)
+├── .env.example                # Environment variable template (secrets + optional hardening flags)
+├── public/                     # Favicon & vector database brand icons (/public/icons/*.svg)
+└── src/
+    ├── App.vue                 # Top-level SPA router & auth-safe PGW redirect handler
+    ├── main.js                 # Vue 3 bootstrapper
+    ├── firebase.js             # Firebase Web SDK v12 (Auth proxy domain, Firestore named DB, App Check v3)
+    ├── index.css               # Tailwind CSS v4 entrypoint
+    ├── stores/
+    │   └── schemaStore.js      # Central reactive store (projects, sync, presence, AI, billing, admin, 429)
+    ├── utils/
+    │   ├── dbmlParser.js       # Custom zero-dependency DBML v2 parser, validator & generator
+    │   ├── dbmlCodeMirror.js   # CodeMirror 6 DBML syntax highlighter
+    │   ├── sqlImporter.js      # Multi-dialect SQL DDL auto-detector & importer
+    │   ├── sampleSchemas.js    # Copy-on-Write sample database schemas
+    │   └── marketplaceTemplates.js # Built-in system blueprint catalog
+    └── components/
+        ├── LandingPage.vue, Navbar.vue, Sidebar.vue, Canvas.vue, TableCard.vue, RelationshipLine.vue
+        ├── CodeEditor.vue, Minimap.vue, PrestoAgentPanel.vue, AiGenModal.vue
+        ├── ExportModal.vue, ImportModal.vue, DocsModal.vue, PublishedDictionaryView.vue
+        ├── MarketplacePage.vue, MarketplaceModal.vue, SubmitToMarketplaceModal.vue
+        ├── AdminPage.vue, AdminDashboardModal.vue, BillingModal.vue
+        ├── ShareModal.vue, AccessRestrictedModal.vue, AuthModal.vue, VersionModal.vue
+        ├── NewTableModal.vue, NewRelModal.vue, NewProjectModal.vue, NewFolderModal.vue
+        ├── ChangelogPage.vue, LearnDbmlPage.vue, LegalPage.vue, OnboardingTour.vue, LoadingScreen.vue
 ```
 
 ---
 
-## 🔌 API & Integration Endpoints
+## 🔌 Backend API Endpoints (`server.js` on port `3000`)
 
-All backend endpoints are routed through `server.js` running on port 3000:
-
-### 1. `POST /api/generate-schema`
-- **Purpose**: Generates or refactors DBML schemas using Gemini 2.5 Flash.
-- **Payload**:
-  ```json
-  {
-    "prompt": "Design an enterprise logistics tracking system",
-    "dialect": "postgres",
-    "currentSchema": "Table orders { id int [pk] }",
-    "mode": "new"
-  }
-  ```
-- **Response**:
-  ```json
-  {
-    "dbml": "Table shipments {\n  id serial [pk]\n  tracking_number varchar\n}\n...",
-    "explanation": "Created 5 normalized tables with shipment legs and audit logs."
-  }
-  ```
-
-### 2. `POST /api/payment/aya/create-order`
-- **Purpose**: Initiates an AYA Pay PGW checkout session for Pro or Team subscriptions.
-- **Payload**: `{ "planId": "pro", "userId": "...", "currency": "MMK" }`
-- **Response**: `{ "paymentUrl": "...", "merchOrderId": "..." }`
-
-### 3. `POST /api/payment/aya/verify`
-- **Purpose**: Validates payment checksum against AYA PGW secret key and upgrades user account.
-
----
-
-## 🛠️ Instructions for AI Agents Working on `dbmaps`
-
-When adding features or refactoring code in this repository, adhere to these guidelines:
-
-1. **State Store Exclusivity**: All visual and schema data must flow through `src/stores/schemaStore.js`. Do not create secondary ad-hoc state managers.
-2. **Synchronized Code & Visual State**: Whenever table attributes or relations are altered in code, call `syncCodeToVisual()` or `syncVisualToCode()` to preserve parity.
-3. **No Frontend API Key Exposure**: Never place `GEMINI_API_KEY` or payment secret keys in client files (`src/*`). Keep all secrets in `server.js` and `.env.example`.
-4. **Dialect Integrity**: When generating SQL, adhere to standard ANSI SQL or dialect-specific features supported in `dbmlParser.js` and `sqlImporter.js`.
-5. **Brand Standards**: Keep the product name as **dbmaps** in lowercase/mixed style. Use authentic brand icons from `/public/icons/`.
+| Endpoint | Security & Rate Limit | Purpose |
+| :--- | :--- | :--- |
+| `GET /api/health` | Public · `generalApiLimiter` | Liveness + `firestoreDriver`, `tokenVerifier`, `rateLimitingEnabled` |
+| `ALL /__*` | Public Proxy · `authProxyLimiter` | First-party Firebase Auth proxy (`/__/auth/*`, `/__/firebase/*`) |
+| `GET /api/system-config` | `optionalAuth` · `generalApiLimiter` | Public model/quotas; `rateLimits`, `rateLimitCache`, `securityStatus` scoped to admins |
+| `GET /api/user-profile` | `optionalAuth` · `generalApiLimiter` | Returns verified user's profile (unauthenticated strictly returns guest profile) |
+| `POST /api/user-profile/complete-tour` | `optionalAuth` · `generalApiLimiter` | Persists tour completion to Firestore for verified signed-in users only |
+| `POST /api/generate-schema` | `verifyAppCheck` · `requireAuth` · `aiIpLimiter` + Free/Pro UID | Presto AI schema generation, token metering, credit deduction, `usage_logs` |
+| `POST /api/tallysale/create-invoice` | `verifyAppCheck` · `requireAuth` · `billingLimiter` | Creates signed TallySale checkout invoice using server env keys |
+| `POST /api/tallysale/merchant-sso-url` | `verifyAppCheck` · `requireAuth` · `billingLimiter` | Generates HMAC-signed TallySale Customer Portal SSO link |
+| `POST /api/tallysale/verify-payment` | `verifyAppCheck` · `requireAuth` · `billingLimiter` | Verifies settlement; requires positive upstream PGW confirmation before Pro upgrade |
+| `ALL /api/tallysale/webhook` | HMAC-SHA256 · `webhookLimiter` | Processes signed TallySale/AYA Pay payment settlement callbacks |
+| `GET /api/tallysale/webhook-logs` | `requireAdmin` · `adminLimiter` | Admin audit viewer for received webhook payloads |
+| `POST /api/payment-request` & `GET /api/payment-requests` | `requireAuth` · `billingLimiter` | Manual invoice proof submission and caller's payment history |
+| `GET/POST /api/admin/*` | `requireAdmin` · `adminLimiter` | User/role/tier CRUD, payment approvals, and live `system/config` + `rateLimits` updates |

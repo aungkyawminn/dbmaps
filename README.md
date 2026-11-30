@@ -77,6 +77,7 @@ In AI Studio, environment variables are managed securely via the platform interf
 ## 📂 Project Structure
 
 ```text
+├── AGENTS.md                   # Primary AI agent onboarding context & production invariants (read first)
 ├── server.js                   # Express 5 server: AI proxy, tiered rate limiting, billing webhooks & auth proxy
 ├── serverFirebase.js           # Firebase Admin SDK adapter (ADC Firestore, local JWT verifyIdToken, App Check)
 ├── firestore.rules             # Active Cloud Firestore security rules (atomic guards & RBAC)
